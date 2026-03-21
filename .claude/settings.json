@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "Bash(python *)",
+      "Bash(git *)",
+      "Bash(cat *)",
+      "Bash(echo *)",
+      "Bash(source *)",
+      "Bash(pip install -r requirements.txt)"
+    ]
+  }
+}

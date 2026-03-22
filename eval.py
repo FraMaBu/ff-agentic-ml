@@ -52,7 +52,7 @@ def log_result(experiment_id: int, commit: str, mae: float,
                n_features: int, runtime_s: float):
     """Append one row to results.tsv."""
     header = "id\tcommit\tmae\tdescription\tstatus\tmodel_type\tn_features\truntime_s\n"
-    row = f"{experiment_id}\t{commit}\t{mae:.4f}\t{description}\t{status}\t{model_type}\t{n_features}\t{runtime_s:.1f}\n"
+    row = f"{experiment_id}\t{commit}\t{mae:.2f}\t{description}\t{status}\t{model_type}\t{n_features}\t{runtime_s:.1f}\n"
 
     if not os.path.exists(RESULTS_FILE):
         with open(RESULTS_FILE, "w") as f:
@@ -115,7 +115,9 @@ def main():
         if kept.shape[0] > 0:
             best_mae = kept["mae"].min()
 
-    if best_mae is None or mae < best_mae:
+    mae_r = round(mae, 2)
+    best_mae_r = round(best_mae, 2) if best_mae is not None else None
+    if best_mae_r is None or mae_r < best_mae_r:
         status = "keep"
     else:
         status = "discard"
@@ -133,9 +135,9 @@ def main():
     print(f"\n{'='*50}")
     print(f"Experiment {experiment_id}: {DESCRIPTION}")
     print(f"Model: {MODEL_TYPE}")
-    print(f"MAE: {mae:.4f}")
+    print(f"MAE: {mae:.2f}")
     print(f"Runtime: {runtime_s:.1f}s")
-    print(f"Status: {status}" + (f" (best so far: {best_mae:.4f})" if best_mae else " (first run)"))
+    print(f"Status: {status}" + (f" (best so far: {best_mae:.2f})" if best_mae else " (first run)"))
     print(f"{'='*50}")
 
     # Exit code signals keep/discard to the agent

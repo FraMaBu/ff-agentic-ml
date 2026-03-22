@@ -54,7 +54,7 @@ The branch tip always represents the best result so far.
 
 **NEVER STOP.** Once the experiment loop begins, do NOT pause to ask the human. Do NOT ask "should I keep going?" or "is this a good stopping point?". The human might be asleep or away from the computer and expects you to continue working **indefinitely** until manually stopped.
 
-If you run out of ideas, think harder:
+If performance is plateauing, think harder:
 - Re-read the data columns for angles you haven't tried.
 - Try combining previous near-misses.
 - Try the opposite of what failed (if adding features hurt, try removing them).
@@ -92,15 +92,20 @@ Position: `position` (QB, RB, WR, TE)
 
 ## Strategy
 
-Start simple, increase complexity only when it clearly pays off. Use Occam's razor as a guiding principle.
+The initial benchmark is a 3-game rolling average of fantasy points — the first experiment should establish this baseline. After that, the goal is to beat the current best MAE in `results.tsv`. You have full creative freedom in how you approach improvements.
 
-Potential progression (not binding - just for inspiration):
-1. **Rolling average baseline** — This is the floor to beat.
-2. **Ridge regression** with basic features (recent averages, position, home/away).
-3. **Feature engineering** — rolling stats, matchup features, lag features. Be careful about leakage: never use current or future week actuals as features.
-4. **Gradient-boosted trees** (XGBoost, LightGBM, or CatBoost) if linear models plateau. CatBoost handles categorical features (position, team, surface, injury status) natively — no encoding needed.
-5. **Position-specific models** — QBs, RBs, WRs, TEs score differently. Splitting may help.
-6. **Bayesian modeling** (PyMC) — a fundamentally different paradigm. Hierarchical models can share information across positions while allowing position-specific effects. Priors can encode domain knowledge (e.g., QBs score higher than TEs).
+**Available modeling libraries:** LightGBM, CatBoost, XGBoost, scikit-learn, statsmodels, PyMC, scipy
+
+**Available data:** ~184 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, Next Gen Stats (passing/receiving/rushing), PFR advanced stats, team-level stats, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details.
+
+**Levers you can pull:**
+- Model selection (tree ensembles, linear models, Bayesian hierarchical models, or combinations)
+- Feature engineering (rolling windows, lags, interactions, transformations — but never leak current/future actuals)
+- Target transformation
+- Ensembling and blending strategies
+- Loss function choice
+- Position-aware modeling
+- Regularization and hyperparameter tuning
 
 ## What to Avoid
 

@@ -20,6 +20,6 @@
 
 ## Next Steps
 
-<!-- Up to 3. Must be feasible within the project constraints (data, libraries, time budget, only train.py is modifiable). Focus on structural changes with high potential, not incremental tuning. -->
+<!-- Up to 3. Must be feasible within the project constraints (data, libraries, time budget, only train.py is modifiable). Focus on structural changes with high potential, not incremental tuning. Order from highest to lowest potential-->
 
 1. **Approach name.** What it does, why it could help, and how to implement it.

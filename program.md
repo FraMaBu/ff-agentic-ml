@@ -4,9 +4,26 @@
 
 Minimize MAE on half-PPR fantasy point predictions for offensive skill positions (QB, RB, WR, TE). The current best MAE is recorded in `results.tsv`. Beat it.
 
+## Strategy
+
+The initial benchmark is a 3-game rolling average of fantasy points — the first experiment establishes this baseline. After that, the goal is to beat the current best MAE in `results.tsv`. You have full creative freedom in how you approach improvements.
+
+**Available modeling libraries:** LightGBM, CatBoost, XGBoost, scikit-learn, statsmodels, PyMC, scipy
+
+**Available data:** ~184 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, Next Gen Stats (passing/receiving/rushing), PFR advanced stats, team-level stats, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details.
+
+**Levers you can pull:**
+- Model selection (tree ensembles, linear models, Bayesian hierarchical models, statistical models, or combinations)
+- Feature engineering (rolling windows, lags, interactions, transformations — but never leak current/future actuals)
+- Target transformation
+- Combine and mix models (ensemble, two-stage, meta-learning)
+- Position-aware modeling
+- Loss function choice
+- Regularization and hyperparameter tuning
+
 ## Setup
 
-To set up a new experiment run:
+To set up a new experiment session run:
 
 1. **Agree on a run tag** with the human (e.g., `mar20`). The branch `autoresearch/<tag>` must not already exist.
 2. **Create the branch:** `git checkout -b autoresearch/<tag>` from current main.
@@ -54,11 +71,11 @@ The branch tip always represents the best result so far.
 
 **NEVER STOP.** Once the experiment loop begins, do NOT pause to ask the human. Do NOT ask "should I keep going?" or "is this a good stopping point?". The human might be asleep or away from the computer and expects you to continue working **indefinitely** until manually stopped.
 
-If performance is plateauing, think harder:
+If performance is plateauing, THINK HARD:
 - Re-read the data columns for angles you haven't tried.
-- Try combining previous near-misses.
 - Try the opposite of what failed (if adding features hurt, try removing them).
-- Try more radical changes (different model class, different target transformation).
+- Try more radical changes like different model classes or different target transformation.
+- Try combining previous near-misses.
 - Check `results.tsv` for patterns in what worked vs. what didn't.
 
 ## Contract with eval.py
@@ -67,7 +84,7 @@ If performance is plateauing, think harder:
 - `train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series` — one predicted fantasy_points value per row in val_df
 - `MODEL_TYPE: str` — model class name (e.g., "rolling_avg", "ridge", "xgboost")
 - `DESCRIPTION: str` — one-line summary of what this experiment tries
-- `N_FEATURES: int` (optional) — number of features actually used by the model. Set this inside `train_and_predict` to log model complexity. Falls back to total column count if not set.
+- `N_FEATURES: int` — number of features actually used by the model. Set this inside `train_and_predict` to log model complexity. Falls back to total column count if not set.
 
 ## Data
 
@@ -91,25 +108,8 @@ Player identifier: `player_id`
 Time keys: `season`, `week`
 Position: `position` (QB, RB, WR, TE)
 
-## Strategy
-
-The initial benchmark is a 3-game rolling average of fantasy points — the first experiment should establish this baseline. After that, the goal is to beat the current best MAE in `results.tsv`. You have full creative freedom in how you approach improvements.
-
-**Available modeling libraries:** LightGBM, CatBoost, XGBoost, scikit-learn, statsmodels, PyMC, scipy
-
-**Available data:** ~184 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, Next Gen Stats (passing/receiving/rushing), PFR advanced stats, team-level stats, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details.
-
-**Levers you can pull:**
-- Model selection (tree ensembles, linear models, Bayesian hierarchical models, or combinations)
-- Feature engineering (rolling windows, lags, interactions, transformations — but never leak current/future actuals)
-- Target transformation
-- Ensembling and blending strategies
-- Loss function choice
-- Position-aware modeling
-- Regularization and hyperparameter tuning
-
 ## What to Avoid
 
 - **Data leakage:** Never use current-week or future-week actuals as features. All features must be computable before the game starts.
-- **Over-engineering:** A marginal gain from a fragile 500-line pipeline is worse than a robust 50-line model.
+- **Over-engineering:** A marginal gain from a fragile 500-line combination of models is worse than a robust 50-line model.
 - **Ignoring failures:** When an experiment is discarded, understand why before trying the next thing. Check `results.tsv` for patterns.

@@ -122,8 +122,9 @@ def main():
     else:
         status = "discard"
 
-    # Count features used (non-null columns in predictions context)
-    n_features = train_df.shape[1] - 1  # default; train.py can override
+    # Count features used — train.py can set N_FEATURES during execution
+    import train as _train_mod
+    n_features = getattr(_train_mod, "N_FEATURES", train_df.shape[1] - 1)
 
     # Log
     experiment_id = get_next_experiment_id()

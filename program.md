@@ -67,6 +67,7 @@ If performance is plateauing, think harder:
 - `train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series` — one predicted fantasy_points value per row in val_df
 - `MODEL_TYPE: str` — model class name (e.g., "rolling_avg", "ridge", "xgboost")
 - `DESCRIPTION: str` — one-line summary of what this experiment tries
+- `N_FEATURES: int` (optional) — number of features actually used by the model. Set this inside `train_and_predict` to log model complexity. Falls back to total column count if not set.
 
 ## Data
 

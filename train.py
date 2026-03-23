@@ -8,7 +8,7 @@ import lightgbm as lgb
 import numpy as np
 
 MODEL_TYPE = "lightgbm"
-DESCRIPTION = "LightGBM: lagged stats + game context, fixed row ordering"
+DESCRIPTION = "LightGBM: expanded lagged stats (NGS, PFR, team) + injury + depth chart"
 N_FEATURES = 0
 
 _STATS_TO_LAG = [
@@ -16,14 +16,33 @@ _STATS_TO_LAG = [
     "targets", "receptions", "receiving_yards", "receiving_tds",
     "carries", "rushing_yards", "rushing_tds",
     "attempts", "completions", "passing_yards", "passing_tds",
-    "offense_pct",
-    "target_share", "wopr",
-    "ffo_total_fp_exp",
+    "offense_pct", "offense_snaps",
+    "target_share", "wopr", "air_yards_share",
+    "receiving_air_yards", "receiving_yards_after_catch",
+    "passing_air_yards", "passing_yards_after_catch",
+    "receiving_epa", "rushing_epa", "passing_epa",
+    "ffo_total_fp_exp", "ffo_total_fp_diff",
+    "ffo_total_yards_exp", "ffo_total_td_exp",
+    # Next Gen Stats
+    "ng_separation", "ng_cushion", "ng_catch_pct", "ng_yac",
+    "ng_rush_efficiency", "ng_rush_yards_over_expected",
+    "ng_time_to_throw", "ng_aggressiveness",
+    # PFR advanced
+    "pfr_rec_drops", "pfr_rec_rating",
+    "pfr_rush_broken_tackles", "pfr_rush_ybc_avg", "pfr_rush_yac_avg",
+    "pfr_passing_drops", "pfr_bad_throws", "pfr_times_pressured",
+    # Team stats
+    "tm_passing_yards", "tm_rushing_yards", "tm_passing_epa", "tm_rushing_epa",
+    "opp_passing_yards", "opp_rushing_yards", "opp_passing_epa", "opp_rushing_epa",
 ]
 
 _PREGAME_FEATURES = [
     "spread_line", "total_line", "is_home",
     "years_exp",
+]
+
+_CATEGORICAL_FEATURES = [
+    "pos_enc", "depth_enc",
 ]
 
 
@@ -57,6 +76,16 @@ def _build_lag_features(df: pl.DataFrame) -> pl.DataFrame:
         pl.col("position").replace_strict(pos_map).cast(pl.Int32).alias("pos_enc")
     )
 
+    # Depth chart position as numeric (1=starter, higher=backup)
+    df = df.with_columns(
+        pl.col("dc_depth_position").cast(pl.Float64, strict=False).fill_null(4.0).alias("depth_enc")
+    )
+
+    # Injury indicator (1 if any injury report status)
+    df = df.with_columns(
+        pl.col("inj_report_status").is_not_null().cast(pl.Int32).alias("is_injured")
+    )
+
     # Restore original row order
     df = df.sort("_row_idx")
     return df
@@ -83,7 +112,7 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     lag_cols = []
     for col in _STATS_TO_LAG:
         lag_cols.extend([f"{col}_lag1", f"{col}_roll3"])
-    extra_cols = ["fp_roll5", "fp_std3", "fp_career_avg", "pos_enc"]
+    extra_cols = ["fp_roll5", "fp_std3", "fp_career_avg", "pos_enc", "depth_enc", "is_injured"]
     feature_cols = lag_cols + extra_cols + _PREGAME_FEATURES
     N_FEATURES = len(feature_cols)
 

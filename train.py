@@ -8,7 +8,7 @@ import lightgbm as lgb
 import numpy as np
 
 MODEL_TYPE = "lightgbm"
-DESCRIPTION = "LightGBM: expanded lagged stats (NGS, PFR, team) + injury + depth chart"
+DESCRIPTION = "LightGBM: early stopping + tuned params (lower lr, more leaves)"
 N_FEATURES = 0
 
 _STATS_TO_LAG = [
@@ -123,23 +123,39 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     y_train = train_part["fantasy_points"].to_numpy()
     X_val = val_part.select(feature_cols).to_pandas()
 
-    dtrain = lgb.Dataset(X_train, label=y_train)
+    # Use last 20% of training data (by time) as early stopping holdout
+    train_sorted = train_part.sort("season", "week")
+    n_train = train_sorted.shape[0]
+    split_idx = int(n_train * 0.8)
+    train_fit = train_sorted[:split_idx]
+    train_es = train_sorted[split_idx:]
+
+    X_fit = train_fit.select(feature_cols).to_pandas()
+    y_fit = train_fit["fantasy_points"].to_numpy()
+    X_es = train_es.select(feature_cols).to_pandas()
+    y_es = train_es["fantasy_points"].to_numpy()
+
+    dtrain = lgb.Dataset(X_fit, label=y_fit)
+    dval_es = lgb.Dataset(X_es, label=y_es, reference=dtrain)
 
     params = {
         "objective": "mae",
         "metric": "mae",
-        "learning_rate": 0.05,
-        "num_leaves": 63,
-        "min_child_samples": 30,
-        "feature_fraction": 0.7,
-        "bagging_fraction": 0.8,
+        "learning_rate": 0.03,
+        "num_leaves": 127,
+        "min_child_samples": 25,
+        "feature_fraction": 0.6,
+        "bagging_fraction": 0.7,
         "bagging_freq": 5,
-        "lambda_l1": 0.1,
+        "lambda_l1": 0.05,
         "lambda_l2": 0.1,
+        "max_depth": -1,
         "verbose": -1,
     }
 
-    model = lgb.train(params, dtrain, num_boost_round=500)
+    callbacks = [lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)]
+    model = lgb.train(params, dtrain, num_boost_round=2000,
+                      valid_sets=[dval_es], callbacks=callbacks)
 
     preds = model.predict(X_val)
     preds = np.clip(preds, 0, None)

@@ -7,10 +7,11 @@ import polars as pl
 import lightgbm as lgb
 import xgboost as xgb
 from catboost import CatBoostRegressor
+from scipy.optimize import minimize
 import numpy as np
 
 MODEL_TYPE = "lgbm_xgb_cat_rolling"
-DESCRIPTION = "4-model ensemble + interaction features (opportunity*context)"
+DESCRIPTION = "Retrain on full data with ES-calibrated rounds + optimized blend weights"
 N_FEATURES = 0
 
 _STATS_TO_LAG = [
@@ -157,79 +158,84 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     X_es = train_es.select(feature_cols).to_pandas()
     y_es = train_es["fantasy_points"].to_numpy()
 
-    dtrain = lgb.Dataset(X_fit, label=y_fit)
-    dval_es = lgb.Dataset(X_es, label=y_es, reference=dtrain)
-
-    params = {
-        "objective": "mae",
-        "metric": "mae",
-        "learning_rate": 0.03,
-        "num_leaves": 127,
-        "min_child_samples": 25,
-        "feature_fraction": 0.6,
-        "bagging_fraction": 0.7,
-        "bagging_freq": 5,
-        "lambda_l1": 0.05,
-        "lambda_l2": 0.1,
-        "max_depth": -1,
-        "verbose": -1,
+    # --- Phase 1: Calibrate rounds on 80/20 split ---
+    lgb_params = {
+        "objective": "mae", "metric": "mae", "learning_rate": 0.03,
+        "num_leaves": 127, "min_child_samples": 25, "feature_fraction": 0.6,
+        "bagging_fraction": 0.7, "bagging_freq": 5,
+        "lambda_l1": 0.05, "lambda_l2": 0.1, "verbose": -1,
     }
-
-    callbacks = [lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)]
-    model = lgb.train(params, dtrain, num_boost_round=2000,
-                      valid_sets=[dval_es], callbacks=callbacks)
-
-    lgb_preds = model.predict(X_val)
-
-    # XGBoost model
     xgb_params = {
-        "objective": "reg:absoluteerror",
-        "eval_metric": "mae",
-        "learning_rate": 0.03,
-        "max_depth": 6,
-        "subsample": 0.8,
-        "colsample_bytree": 0.7,
-        "reg_alpha": 0.1,
-        "reg_lambda": 0.1,
+        "objective": "reg:absoluteerror", "eval_metric": "mae",
+        "learning_rate": 0.03, "max_depth": 6, "subsample": 0.8,
+        "colsample_bytree": 0.7, "reg_alpha": 0.1, "reg_lambda": 0.1,
         "verbosity": 0,
     }
-    dxgb_train = xgb.DMatrix(X_fit, label=y_fit)
+
+    dtrain_es = lgb.Dataset(X_fit, label=y_fit)
+    dval_es = lgb.Dataset(X_es, label=y_es, reference=dtrain_es)
+    callbacks = [lgb.early_stopping(50, verbose=False), lgb.log_evaluation(0)]
+    lgb_cal = lgb.train(lgb_params, dtrain_es, num_boost_round=2000,
+                        valid_sets=[dval_es], callbacks=callbacks)
+    lgb_rounds = lgb_cal.best_iteration
+
+    dxgb_fit = xgb.DMatrix(X_fit, label=y_fit)
     dxgb_es = xgb.DMatrix(X_es, label=y_es)
-    dxgb_val = xgb.DMatrix(X_val)
+    xgb_cal = xgb.train(xgb_params, dxgb_fit, num_boost_round=1500,
+                         evals=[(dxgb_es, "val")],
+                         early_stopping_rounds=50, verbose_eval=False)
+    xgb_rounds = xgb_cal.best_iteration
 
-    xgb_model = xgb.train(
-        xgb_params, dxgb_train, num_boost_round=1500,
-        evals=[(dxgb_es, "val")],
-        early_stopping_rounds=50, verbose_eval=False,
-    )
-    xgb_preds = xgb_model.predict(dxgb_val)
-
-    # CatBoost model
     X_fit_np = X_fit.values.astype(np.float32)
     X_es_np = X_es.values.astype(np.float32)
-    X_val_np = X_val.values.astype(np.float32)
-
-    cat_model = CatBoostRegressor(
-        iterations=800,
-        learning_rate=0.05,
-        depth=6,
-        loss_function="MAE",
-        l2_leaf_reg=3.0,
-        subsample=0.8,
-        colsample_bylevel=0.7,
-        verbose=0,
-        early_stopping_rounds=50,
+    cat_cal = CatBoostRegressor(
+        iterations=800, learning_rate=0.05, depth=6,
+        loss_function="MAE", l2_leaf_reg=3.0, subsample=0.8,
+        colsample_bylevel=0.7, verbose=0, early_stopping_rounds=50,
     )
-    cat_model.fit(X_fit_np, y_fit, eval_set=(X_es_np, y_es))
+    cat_cal.fit(X_fit_np, y_fit, eval_set=(X_es_np, y_es))
+    cat_rounds = cat_cal.best_iteration_
+
+    # Optimize blend weights on ES holdout
+    lgb_es_pred = lgb_cal.predict(X_es)
+    xgb_es_pred = xgb_cal.predict(dxgb_es)
+    cat_es_pred = cat_cal.predict(X_es_np)
+    roll_es = train_es["fantasy_points_roll3"].to_numpy()
+    global_mean = train_part["fantasy_points"].mean()
+    roll_es = np.where(np.isnan(roll_es), global_mean, roll_es)
+
+    def mae_blend(w):
+        w = np.abs(w) / np.abs(w).sum()
+        blend = w[0]*lgb_es_pred + w[1]*xgb_es_pred + w[2]*cat_es_pred + w[3]*roll_es
+        return np.abs(blend - y_es).mean()
+
+    res = minimize(mae_blend, x0=[0.3, 0.3, 0.25, 0.15], method="Nelder-Mead")
+    best_w = np.abs(res.x) / np.abs(res.x).sum()
+
+    # --- Phase 2: Retrain on ALL training data with calibrated rounds ---
+    dtrain_full = lgb.Dataset(X_train, label=y_train)
+    lgb_model = lgb.train(lgb_params, dtrain_full, num_boost_round=lgb_rounds)
+    lgb_preds = lgb_model.predict(X_val)
+
+    dxgb_full = xgb.DMatrix(X_train, label=y_train)
+    dxgb_val = xgb.DMatrix(X_val)
+    xgb_model = xgb.train(xgb_params, dxgb_full, num_boost_round=xgb_rounds)
+    xgb_preds = xgb_model.predict(dxgb_val)
+
+    X_train_np = X_train.values.astype(np.float32)
+    X_val_np = X_val.values.astype(np.float32)
+    cat_model = CatBoostRegressor(
+        iterations=cat_rounds, learning_rate=0.05, depth=6,
+        loss_function="MAE", l2_leaf_reg=3.0, subsample=0.8,
+        colsample_bylevel=0.7, verbose=0,
+    )
+    cat_model.fit(X_train_np, y_train)
     cat_preds = cat_model.predict(X_val_np)
 
-    # Rolling average component
     rolling_avg = val_part["fantasy_points_roll3"].to_numpy()
-    global_mean = train_part["fantasy_points"].mean()
     rolling_avg = np.where(np.isnan(rolling_avg), global_mean, rolling_avg)
 
-    # Blend: 30% LightGBM + 30% XGBoost + 25% CatBoost + 15% rolling avg
-    preds = 0.30 * lgb_preds + 0.30 * xgb_preds + 0.25 * cat_preds + 0.15 * rolling_avg
+    preds = best_w[0]*lgb_preds + best_w[1]*xgb_preds + best_w[2]*cat_preds + best_w[3]*rolling_avg
     preds = np.clip(preds, 0, None)
 
     return pl.Series("predicted", preds)

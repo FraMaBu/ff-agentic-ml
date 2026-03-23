@@ -7,8 +7,8 @@ import polars as pl
 import lightgbm as lgb
 import numpy as np
 
-MODEL_TYPE = "lightgbm"
-DESCRIPTION = "LightGBM: early stopping + tuned params (lower lr, more leaves)"
+MODEL_TYPE = "lgbm_rolling_ensemble"
+DESCRIPTION = "Ensemble: 70% LightGBM + 30% rolling avg (3-week)"
 N_FEATURES = 0
 
 _STATS_TO_LAG = [
@@ -157,7 +157,16 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     model = lgb.train(params, dtrain, num_boost_round=2000,
                       valid_sets=[dval_es], callbacks=callbacks)
 
-    preds = model.predict(X_val)
+    lgb_preds = model.predict(X_val)
+
+    # Rolling average component (same as baseline)
+    rolling_avg = val_part["fantasy_points_roll3"].to_numpy()
+    global_mean = train_part["fantasy_points"].mean()
+    rolling_avg = np.where(np.isnan(rolling_avg), global_mean, rolling_avg)
+
+    # Blend: LightGBM + rolling average
+    alpha = 0.7
+    preds = alpha * lgb_preds + (1 - alpha) * rolling_avg
     preds = np.clip(preds, 0, None)
 
     return pl.Series("predicted", preds)

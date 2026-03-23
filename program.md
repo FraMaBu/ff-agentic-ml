@@ -32,7 +32,7 @@ To set up a new experiment session run:
    - `eval.py` — fixed evaluation harness. Do not modify.
    - `train.py` — the file you modify.
 4. **Verify data exists:** Check that `data/train.parquet` and `data/val.parquet` exist. If not, tell the human to run `python prepare.py`.
-5. **Initialize `results.tsv`** if it doesn't exist (the first eval run creates it).
+5. **Understand current status:** if `results.tsv` exists, read it and previous session reports in `docs/` to learn about previous insights.
 6. **Confirm and go.**
 
 Once you get confirmation, kick off the experimentation.
@@ -43,6 +43,7 @@ Once you get confirmation, kick off the experimentation.
 2. **Run every experiment with `python eval.py`.** It loads the data, calls your `train_and_predict`, computes MAE, and logs the result. You never compute MAE yourself.
 3. **Each experiment has a 2-minute time budget.** If `train_and_predict` exceeds 120 seconds, it is killed and logged as a discard.
 4. **Do not install new packages or add dependencies.** Use only what's available in the virtual environment.
+5. **`results.tsv` is append-only.** Never delete, overwrite, or edit existing rows. Only new results may be appended.
 
 ## The Experiment Loop
 
@@ -60,11 +61,22 @@ LOOP FOREVER:
 
 The branch tip always represents the best result so far.
 
+## Session End
+
+When the human stops the loop (e.g., "stop", "wrap up", "that's enough"):
+
+1. **Write a session report** using the template in `docs/_session-report-template.md`. Save it as `docs/<tag>.md`.
+2. **Commit** the report to the branch.
+3. **Ask the human** what to do with the branch using the `AskUserQuestion` tool with these options:
+   - **Accept & merge:** Merge the branch into main and delete it.
+   - **Pause:** Leave the branch as-is for a future session to continue.
+   - **Reject:** Delete the branch, discarding all session work.
+
 ## Crash Handling
 
 - If a run crashes, use your judgement:
   - **Trivial fix** (typo, missing import, wrong column name): fix it and re-run.
-  - **Fundamentally broken idea** (can't work within the constraints): log it mentally, revert, move on.
+  - **Fundamentally broken idea** (can't work within the constraints): note it, revert, move on.
 - If you can't get something to work after 2–3 attempts, give up on that idea and try something else.
 
 ## Autonomy

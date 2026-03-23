@@ -22,7 +22,7 @@ git add -A && git commit -m "initial commit"
 Start the agent and point it at the research plan:
 
 ```bash
-claude --print "Read program.md and start the experiment loop."
+claude --print "Read program.md and setup."
 ```
 
 The agent will agree on a run tag, create a branch (`autoresearch/<tag>`), verify the data, and ask for confirmation before kicking off. It then modifies `train.py` and runs `python eval.py` in a loop — autonomously, indefinitely, until manually stopped. Results are logged to `results.tsv`.
@@ -31,24 +31,21 @@ The agent will agree on a run tag, create a branch (`autoresearch/<tag>`), verif
 
 The agent starts from a rolling average baseline (MAE ~4.70) and progressively explores more complex models: ridge regression, feature engineering, gradient-boosted trees (XGBoost/LightGBM/CatBoost), position-specific models, and Bayesian hierarchical models (PyMC). Each experiment is time-boxed to 2 minutes and scored on MAE against a validation set (2024 season). The test set (2025 season) is held out and never seen during the loop.
 
-## Ending a session
+## Ending the experiment loop
 
 The agent runs autonomously and indefinitely until you intervene. To end a session, send any stop signal — e.g., "stop", "wrap up", "that's enough". The agent will:
 
-1. Finish the current experiment (if one is mid-flight).
-2. Write a session report to `docs/<tag>.md` covering what was tried, key insights, and suggested next steps.
-3. Commit the report to the branch.
-4. Ask you what to do with the branch:
-
-| Option | What happens | When to pick it |
-|---|---|---|
-| **Accept & merge** | Branch is merged into main and deleted. `train.py`, `results.tsv`, and the session report carry forward. | The session produced an improvement you want to keep. |
-| **Pause** | Branch is left as-is. A future session can check it out and resume. | You want to stop now but may continue later. |
-| **Reject** | Branch is deleted. `results.tsv` entries remain (append-only), but `train.py` reverts to main. | The session went in a bad direction. |
+1. Write a session report to `docs/<tag>.md` covering what was tried, key insights, and suggested next steps
+2. Ask you what to do with the branch:
+    - **Accept & merge** Branch is merged into main and deleted. All progress is carried forward.
+    - **Pause** Branch is left as-is. A future session can check it out and resume. 
+    - **Reject** Branch is deleted. You can start fresh from main.
 
 ## Project structure
 
-| File | Role | Mutable? |
+The key files - making the agentic autoresearch loop work - are listed below:
+
+| File | Role | Agent Mutable? |
 |---|---|---|
 | `program.md` | Research plan for the agent | No |
 | `prepare.py` | Data pipeline (run once during setup) | No |

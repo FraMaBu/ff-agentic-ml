@@ -13,7 +13,7 @@ The initial benchmark is a 3-game rolling average of fantasy points — the firs
 **Available data:** ~184 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, Next Gen Stats (passing/receiving/rushing), PFR advanced stats, team-level stats, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details.
 
 **Levers you can pull:**
-- Model selection (tree ensembles, linear models, Bayesian hierarchical models, statistical models, or combinations)
+- Model selection (tree models, linear models, Bayesian hierarchical models, statistical models, or combinations)
 - Feature engineering (rolling windows, lags, interactions, transformations — but never leak current/future actuals)
 - Target transformation
 - Combine and mix models (ensemble, two-stage, meta-learning)
@@ -93,7 +93,7 @@ If performance is plateauing, THINK HARD:
 ## Contract with eval.py
 
 `train.py` must define:
-- `train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series` — one predicted fantasy_points value per row in val_df
+- `train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series` — one predicted fantasy_points value per row in val_df. **IMPORTANT:** Be careful about the ordering of predictions!
 - `MODEL_TYPE: str` — model class name (e.g., "rolling_avg", "ridge", "xgboost")
 - `DESCRIPTION: str` — one-line summary of what this experiment tries
 - `N_FEATURES: int` — number of features actually used by the model. Set this inside `train_and_predict` to log model complexity. Falls back to total column count if not set.

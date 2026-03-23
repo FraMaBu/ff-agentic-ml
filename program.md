@@ -63,18 +63,14 @@ The branch tip always represents the best result so far.
 
 ## Session End
 
-The agent runs indefinitely until the human intervenes. To end a session, send any stop signal (e.g., "stop", "wrap up", "that's enough", "let's conclude"). The agent will then:
+When the human stops the loop (e.g., "stop", "wrap up", "that's enough"):
 
-1. **Finish the current experiment.** If one is mid-flight, it completes and handles the keep/discard as normal.
-2. **Write a session report** using the template in `docs/_session-report-template.md`. Save it as `docs/<tag>.md`. The report covers what was tried, key insights, and suggested next steps.
-3. **Commit** the report to the branch.
-4. **Ask the human** what to do with the branch using the `AskUserQuestion` tool. The three options and what happens for each:
-
-| Option | What happens | When to pick it |
-|---|---|---|
-| **Accept & merge** | Branch is merged into main (no-ff) and deleted. `train.py`, `results.tsv`, and the session report carry forward. | The session produced a meaningful improvement you want to keep. |
-| **Pause** | Branch is left as-is. A future session can `git checkout` the branch and resume from where it left off. | You want to stop for now but may continue this line of research later. |
-| **Reject** | Branch is deleted. `results.tsv` entries from the session remain (append-only), but `train.py` reverts to whatever is on main. | The session went in a bad direction and you want to discard the code changes. |
+1. **Write a session report** using the template in `docs/_session-report-template.md`. Save it as `docs/<tag>.md`.
+2. **Commit** the report to the branch.
+3. **Ask the human** what to do with the branch using the `AskUserQuestion` tool with these options:
+   - **Accept & merge:** Merge the branch into main and delete it.
+   - **Pause:** Leave the branch as-is for a future session to continue.
+   - **Reject:** Delete the branch, discarding all session work.
 
 ## Crash Handling
 

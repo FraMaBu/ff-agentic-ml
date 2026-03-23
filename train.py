@@ -1,47 +1,118 @@
 """
 Optimizable script — the agent modifies this file.
-Baseline: rolling average of last 3 weeks' fantasy points.
+LightGBM with lagged stats, preserving val_df row order.
 """
 
 import polars as pl
+import lightgbm as lgb
+import numpy as np
 
-MODEL_TYPE = "rolling_avg"
-DESCRIPTION = "Baseline: 3-week rolling average of fantasy points"
-WINDOW = 3
+MODEL_TYPE = "lightgbm"
+DESCRIPTION = "LightGBM: lagged stats + game context, fixed row ordering"
+N_FEATURES = 0
+
+_STATS_TO_LAG = [
+    "fantasy_points",
+    "targets", "receptions", "receiving_yards", "receiving_tds",
+    "carries", "rushing_yards", "rushing_tds",
+    "attempts", "completions", "passing_yards", "passing_tds",
+    "offense_pct",
+    "target_share", "wopr",
+    "ffo_total_fp_exp",
+]
+
+_PREGAME_FEATURES = [
+    "spread_line", "total_line", "is_home",
+    "years_exp",
+]
+
+
+def _build_lag_features(df: pl.DataFrame) -> pl.DataFrame:
+    """Build lag features per player. df must have _row_idx to restore order."""
+    df = df.sort("player_id", "season", "week")
+
+    lag_exprs = []
+    for col in _STATS_TO_LAG:
+        lag_exprs.append(
+            pl.col(col).shift(1).over("player_id").alias(f"{col}_lag1")
+        )
+        lag_exprs.append(
+            pl.col(col).shift(1).rolling_mean(window_size=3, min_periods=1)
+            .over("player_id").alias(f"{col}_roll3")
+        )
+
+    lag_exprs.extend([
+        pl.col("fantasy_points").shift(1).rolling_mean(window_size=5, min_periods=1)
+        .over("player_id").alias("fp_roll5"),
+        pl.col("fantasy_points").shift(1).rolling_std(window_size=3, min_periods=2)
+        .over("player_id").alias("fp_std3"),
+        pl.col("fantasy_points").shift(1).rolling_mean(window_size=100, min_periods=1)
+        .over("player_id").alias("fp_career_avg"),
+    ])
+
+    df = df.with_columns(lag_exprs)
+
+    pos_map = {"QB": 0, "RB": 1, "WR": 2, "TE": 3}
+    df = df.with_columns(
+        pl.col("position").replace_strict(pos_map).cast(pl.Int32).alias("pos_enc")
+    )
+
+    # Restore original row order
+    df = df.sort("_row_idx")
+    return df
 
 
 def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series:
-    """
-    For each player-week in val_df, predict fantasy_points as the average
-    of that player's last WINDOW weeks (using all available history).
-    """
-    # Combine train + val for history lookup, sorted by time
-    history = (
-        pl.concat([
-            train_df.select("player_id", "season", "week", "fantasy_points"),
-            val_df.select("player_id", "season", "week", "fantasy_points"),
-        ])
-        .sort("player_id", "season", "week")
+    global N_FEATURES
+
+    # Add row indices to preserve original ordering
+    train_df = train_df.with_row_index("_row_idx")
+    val_df_indexed = val_df.with_row_index("_row_idx")
+    # Offset val indices to avoid collision
+    val_df_indexed = val_df_indexed.with_columns(
+        (pl.col("_row_idx") + train_df.shape[0]).alias("_row_idx")
     )
 
-    # Compute rolling average per player (shift by 1 to exclude current week)
-    history = history.with_columns(
-        pl.col("fantasy_points")
-        .shift(1)
-        .rolling_mean(window_size=WINDOW, min_periods=1)
-        .over("player_id")
-        .alias("predicted")
-    )
+    train_df = train_df.with_columns(pl.lit("train").alias("_split"))
+    val_df_indexed = val_df_indexed.with_columns(pl.lit("val").alias("_split"))
+    combined = pl.concat([train_df, val_df_indexed])
 
-    # Join predictions back to val_df
-    val_with_preds = val_df.select("player_id", "season", "week").join(
-        history.select("player_id", "season", "week", "predicted"),
-        on=["player_id", "season", "week"],
-        how="left",
-    )
+    combined = _build_lag_features(combined)
 
-    # Fill missing predictions (new players) with global train mean
-    global_mean = train_df["fantasy_points"].mean()
-    predictions = val_with_preds["predicted"].fill_null(global_mean)
+    # Feature columns
+    lag_cols = []
+    for col in _STATS_TO_LAG:
+        lag_cols.extend([f"{col}_lag1", f"{col}_roll3"])
+    extra_cols = ["fp_roll5", "fp_std3", "fp_career_avg", "pos_enc"]
+    feature_cols = lag_cols + extra_cols + _PREGAME_FEATURES
+    N_FEATURES = len(feature_cols)
 
-    return predictions
+    train_part = combined.filter(pl.col("_split") == "train")
+    val_part = combined.filter(pl.col("_split") == "val")
+
+    X_train = train_part.select(feature_cols).to_pandas()
+    y_train = train_part["fantasy_points"].to_numpy()
+    X_val = val_part.select(feature_cols).to_pandas()
+
+    dtrain = lgb.Dataset(X_train, label=y_train)
+
+    params = {
+        "objective": "mae",
+        "metric": "mae",
+        "learning_rate": 0.05,
+        "num_leaves": 63,
+        "min_child_samples": 30,
+        "feature_fraction": 0.7,
+        "bagging_fraction": 0.8,
+        "bagging_freq": 5,
+        "lambda_l1": 0.1,
+        "lambda_l2": 0.1,
+        "verbose": -1,
+    }
+
+    model = lgb.train(params, dtrain, num_boost_round=500)
+
+    preds = model.predict(X_val)
+    preds = np.clip(preds, 0, None)
+
+    return pl.Series("predicted", preds)

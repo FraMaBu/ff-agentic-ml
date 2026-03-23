@@ -5,10 +5,11 @@ LightGBM with lagged stats, preserving val_df row order.
 
 import polars as pl
 import lightgbm as lgb
+import xgboost as xgb
 import numpy as np
 
-MODEL_TYPE = "lgbm_rolling_ensemble"
-DESCRIPTION = "Ensemble: 70% LightGBM + 30% rolling avg (3-week)"
+MODEL_TYPE = "lgbm_xgb_rolling_ensemble"
+DESCRIPTION = "3-model ensemble: LightGBM + XGBoost + rolling avg"
 N_FEATURES = 0
 
 _STATS_TO_LAG = [
@@ -159,14 +160,36 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
 
     lgb_preds = model.predict(X_val)
 
-    # Rolling average component (same as baseline)
+    # XGBoost model
+    xgb_params = {
+        "objective": "reg:absoluteerror",
+        "eval_metric": "mae",
+        "learning_rate": 0.03,
+        "max_depth": 6,
+        "subsample": 0.8,
+        "colsample_bytree": 0.7,
+        "reg_alpha": 0.1,
+        "reg_lambda": 0.1,
+        "verbosity": 0,
+    }
+    dxgb_train = xgb.DMatrix(X_fit, label=y_fit)
+    dxgb_es = xgb.DMatrix(X_es, label=y_es)
+    dxgb_val = xgb.DMatrix(X_val)
+
+    xgb_model = xgb.train(
+        xgb_params, dxgb_train, num_boost_round=1500,
+        evals=[(dxgb_es, "val")],
+        early_stopping_rounds=50, verbose_eval=False,
+    )
+    xgb_preds = xgb_model.predict(dxgb_val)
+
+    # Rolling average component
     rolling_avg = val_part["fantasy_points_roll3"].to_numpy()
     global_mean = train_part["fantasy_points"].mean()
     rolling_avg = np.where(np.isnan(rolling_avg), global_mean, rolling_avg)
 
-    # Blend: LightGBM + rolling average
-    alpha = 0.7
-    preds = alpha * lgb_preds + (1 - alpha) * rolling_avg
+    # Blend: 40% LightGBM + 35% XGBoost + 25% rolling avg
+    preds = 0.40 * lgb_preds + 0.35 * xgb_preds + 0.25 * rolling_avg
     preds = np.clip(preds, 0, None)
 
     return pl.Series("predicted", preds)

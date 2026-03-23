@@ -10,7 +10,7 @@ from catboost import CatBoostRegressor
 import numpy as np
 
 MODEL_TYPE = "lgbm_xgb_cat_rolling"
-DESCRIPTION = "4-model ensemble: LightGBM + XGBoost + CatBoost + rolling avg"
+DESCRIPTION = "4-model ensemble + interaction features (opportunity*context)"
 N_FEATURES = 0
 
 _STATS_TO_LAG = [
@@ -88,6 +88,22 @@ def _build_lag_features(df: pl.DataFrame) -> pl.DataFrame:
         pl.col("inj_report_status").is_not_null().cast(pl.Int32).alias("is_injured")
     )
 
+    # Interaction features: opportunity * game context
+    df = df.with_columns([
+        # Rolling FP adjusted by game total (high-scoring games)
+        (pl.col("fantasy_points_roll3") * pl.col("total_line")).alias("fp_roll3_x_total"),
+        # Target share * game total (opportunity in high-scoring games)
+        (pl.col("target_share_roll3") * pl.col("total_line")).alias("tgt_share_x_total"),
+        # Snap pct * spread (featured player on favored team)
+        (pl.col("offense_pct_roll3") * pl.col("spread_line")).alias("snaps_x_spread"),
+        # FP trend: lag1 - roll3 (is player trending up or down?)
+        (pl.col("fantasy_points_lag1") - pl.col("fantasy_points_roll3")).alias("fp_trend"),
+        # FP relative to career avg
+        (pl.col("fantasy_points_roll3") - pl.col("fp_career_avg")).alias("fp_vs_career"),
+        # Opponent defense quality interaction
+        (pl.col("fantasy_points_roll3") * pl.col("opp_passing_epa_roll3")).alias("fp_x_opp_pass_epa"),
+    ])
+
     # Restore original row order
     df = df.sort("_row_idx")
     return df
@@ -114,7 +130,11 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     lag_cols = []
     for col in _STATS_TO_LAG:
         lag_cols.extend([f"{col}_lag1", f"{col}_roll3"])
-    extra_cols = ["fp_roll5", "fp_std3", "fp_career_avg", "pos_enc", "depth_enc", "is_injured"]
+    interaction_cols = [
+        "fp_roll3_x_total", "tgt_share_x_total", "snaps_x_spread",
+        "fp_trend", "fp_vs_career", "fp_x_opp_pass_epa",
+    ]
+    extra_cols = ["fp_roll5", "fp_std3", "fp_career_avg", "pos_enc", "depth_enc", "is_injured"] + interaction_cols
     feature_cols = lag_cols + extra_cols + _PREGAME_FEATURES
     N_FEATURES = len(feature_cols)
 

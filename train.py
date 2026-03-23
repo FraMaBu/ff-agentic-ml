@@ -6,10 +6,11 @@ LightGBM with lagged stats, preserving val_df row order.
 import polars as pl
 import lightgbm as lgb
 import xgboost as xgb
+from catboost import CatBoostRegressor
 import numpy as np
 
-MODEL_TYPE = "lgbm_xgb_rolling_ensemble"
-DESCRIPTION = "3-model ensemble: LightGBM + XGBoost + rolling avg"
+MODEL_TYPE = "lgbm_xgb_cat_rolling"
+DESCRIPTION = "4-model ensemble: LightGBM + XGBoost + CatBoost + rolling avg"
 N_FEATURES = 0
 
 _STATS_TO_LAG = [
@@ -183,13 +184,32 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     )
     xgb_preds = xgb_model.predict(dxgb_val)
 
+    # CatBoost model
+    X_fit_np = X_fit.values.astype(np.float32)
+    X_es_np = X_es.values.astype(np.float32)
+    X_val_np = X_val.values.astype(np.float32)
+
+    cat_model = CatBoostRegressor(
+        iterations=800,
+        learning_rate=0.05,
+        depth=6,
+        loss_function="MAE",
+        l2_leaf_reg=3.0,
+        subsample=0.8,
+        colsample_bylevel=0.7,
+        verbose=0,
+        early_stopping_rounds=50,
+    )
+    cat_model.fit(X_fit_np, y_fit, eval_set=(X_es_np, y_es))
+    cat_preds = cat_model.predict(X_val_np)
+
     # Rolling average component
     rolling_avg = val_part["fantasy_points_roll3"].to_numpy()
     global_mean = train_part["fantasy_points"].mean()
     rolling_avg = np.where(np.isnan(rolling_avg), global_mean, rolling_avg)
 
-    # Blend: 40% LightGBM + 35% XGBoost + 25% rolling avg
-    preds = 0.40 * lgb_preds + 0.35 * xgb_preds + 0.25 * rolling_avg
+    # Blend: 30% LightGBM + 30% XGBoost + 25% CatBoost + 15% rolling avg
+    preds = 0.30 * lgb_preds + 0.30 * xgb_preds + 0.25 * cat_preds + 0.15 * rolling_avg
     preds = np.clip(preds, 0, None)
 
     return pl.Series("predicted", preds)

@@ -65,7 +65,7 @@ The branch tip always represents the best result so far.
 
 When the human stops the loop (e.g., "stop", "wrap up", "that's enough"):
 
-1. **Write a session report** using the template in `docs/_session-report-template.md`. Save it as `docs/<tag>.md`.
+1. **Write a session report** using the template in `docs/templates/session-report-tpl.md`. Save it as `docs/<tag>.md`.
 2. **Commit** the report to the branch.
 3. **Ask the human** what to do with the branch using the `AskUserQuestion` tool with these options:
    - **Accept & merge:** Merge the branch into main and delete it.

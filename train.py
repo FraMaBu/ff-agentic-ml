@@ -11,7 +11,7 @@ from scipy.optimize import minimize
 import numpy as np
 
 MODEL_TYPE = "lgbm_xgb_cat_rolling"
-DESCRIPTION = "Retrain on full data with ES-calibrated rounds + optimized blend weights"
+DESCRIPTION = "Add opponent-position matchup features (FP allowed by defense to position)"
 N_FEATURES = 0
 
 _STATS_TO_LAG = [
@@ -105,8 +105,35 @@ def _build_lag_features(df: pl.DataFrame) -> pl.DataFrame:
         (pl.col("fantasy_points_roll3") * pl.col("opp_passing_epa_roll3")).alias("fp_x_opp_pass_epa"),
     ])
 
-    # Restore original row order
     df = df.sort("_row_idx")
+    return df
+
+
+def _build_matchup_features(df: pl.DataFrame) -> pl.DataFrame:
+    """Compute opponent-position matchup features: FP allowed by defense to position."""
+    matchup = (
+        df.group_by(["opponent_team", "position", "season", "week"])
+        .agg(pl.col("fantasy_points").mean().alias("def_fp_allowed"))
+        .sort("opponent_team", "position", "season", "week")
+    )
+
+    matchup = matchup.with_columns([
+        pl.col("def_fp_allowed").shift(1)
+        .rolling_mean(window_size=3, min_periods=1)
+        .over(["opponent_team", "position"])
+        .alias("opp_fp_allowed_roll3"),
+        pl.col("def_fp_allowed").shift(1)
+        .over(["opponent_team", "position"])
+        .alias("opp_fp_allowed_lag1"),
+    ])
+
+    matchup = matchup.select([
+        "opponent_team", "position", "season", "week",
+        "opp_fp_allowed_roll3", "opp_fp_allowed_lag1",
+    ])
+
+    df = df.join(matchup, on=["opponent_team", "position", "season", "week"], how="left")
+
     return df
 
 
@@ -126,8 +153,8 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     combined = pl.concat([train_df, val_df_indexed])
 
     combined = _build_lag_features(combined)
+    combined = _build_matchup_features(combined)
 
-    # Feature columns
     lag_cols = []
     for col in _STATS_TO_LAG:
         lag_cols.extend([f"{col}_lag1", f"{col}_roll3"])
@@ -135,7 +162,8 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
         "fp_roll3_x_total", "tgt_share_x_total", "snaps_x_spread",
         "fp_trend", "fp_vs_career", "fp_x_opp_pass_epa",
     ]
-    extra_cols = ["fp_roll5", "fp_std3", "fp_career_avg", "pos_enc", "depth_enc", "is_injured"] + interaction_cols
+    matchup_cols = ["opp_fp_allowed_roll3", "opp_fp_allowed_lag1"]
+    extra_cols = ["fp_roll5", "fp_std3", "fp_career_avg", "pos_enc", "depth_enc", "is_injured"] + interaction_cols + matchup_cols
     feature_cols = lag_cols + extra_cols + _PREGAME_FEATURES
     N_FEATURES = len(feature_cols)
 

@@ -11,7 +11,7 @@ from scipy.optimize import minimize
 import numpy as np
 
 MODEL_TYPE = "lgbm_xgb_cat_rolling"
-DESCRIPTION = "Add opponent-position matchup features (FP allowed by defense to position)"
+DESCRIPTION = "Position-specific blend weights optimized per position on holdout"
 N_FEATURES = 0
 
 _STATS_TO_LAG = [
@@ -224,23 +224,29 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     cat_cal.fit(X_fit_np, y_fit, eval_set=(X_es_np, y_es))
     cat_rounds = cat_cal.best_iteration_
 
-    # Optimize blend weights on ES holdout
     lgb_es_pred = lgb_cal.predict(X_es)
     xgb_es_pred = xgb_cal.predict(dxgb_es)
     cat_es_pred = cat_cal.predict(X_es_np)
     roll_es = train_es["fantasy_points_roll3"].to_numpy()
     global_mean = train_part["fantasy_points"].mean()
     roll_es = np.where(np.isnan(roll_es), global_mean, roll_es)
+    pos_es = train_es["pos_enc"].to_numpy()
 
-    def mae_blend(w):
-        w = np.abs(w) / np.abs(w).sum()
-        blend = w[0]*lgb_es_pred + w[1]*xgb_es_pred + w[2]*cat_es_pred + w[3]*roll_es
-        return np.abs(blend - y_es).mean()
+    pos_weights = {}
+    for pos in [0, 1, 2, 3]:
+        mask = pos_es == pos
+        if mask.sum() < 20:
+            pos_weights[pos] = np.array([0.3, 0.3, 0.25, 0.15])
+            continue
 
-    res = minimize(mae_blend, x0=[0.3, 0.3, 0.25, 0.15], method="Nelder-Mead")
-    best_w = np.abs(res.x) / np.abs(res.x).sum()
+        def mae_pos(w, m=mask):
+            w = np.abs(w) / np.abs(w).sum()
+            blend = w[0]*lgb_es_pred[m] + w[1]*xgb_es_pred[m] + w[2]*cat_es_pred[m] + w[3]*roll_es[m]
+            return np.abs(blend - y_es[m]).mean()
 
-    # --- Phase 2: Retrain on ALL training data with calibrated rounds ---
+        res = minimize(mae_pos, x0=[0.3, 0.3, 0.25, 0.15], method="Nelder-Mead")
+        pos_weights[pos] = np.abs(res.x) / np.abs(res.x).sum()
+
     dtrain_full = lgb.Dataset(X_train, label=y_train)
     lgb_model = lgb.train(lgb_params, dtrain_full, num_boost_round=lgb_rounds)
     lgb_preds = lgb_model.predict(X_val)
@@ -263,7 +269,12 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     rolling_avg = val_part["fantasy_points_roll3"].to_numpy()
     rolling_avg = np.where(np.isnan(rolling_avg), global_mean, rolling_avg)
 
-    preds = best_w[0]*lgb_preds + best_w[1]*xgb_preds + best_w[2]*cat_preds + best_w[3]*rolling_avg
+    pos_val = val_part["pos_enc"].to_numpy()
+    preds = np.zeros(len(lgb_preds))
+    for pos in [0, 1, 2, 3]:
+        mask = pos_val == pos
+        w = pos_weights[pos]
+        preds[mask] = w[0]*lgb_preds[mask] + w[1]*xgb_preds[mask] + w[2]*cat_preds[mask] + w[3]*rolling_avg[mask]
     preds = np.clip(preds, 0, None)
 
     return pl.Series("predicted", preds)

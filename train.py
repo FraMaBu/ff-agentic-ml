@@ -10,12 +10,11 @@ import numpy as np
 from catboost import CatBoostRegressor
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
-import time
 import torch
 import torch.nn as nn
 
 MODEL_TYPE = "lgb_cb_xgb_blend"
-DESCRIPTION = "Add PyTorch MLP as 5th model (deadline-aware, trains if time allows)"
+DESCRIPTION = "5-model ensemble (LGB+CB+XGB+Ridge+MLP) with EWMA, early stopping, leak-free stats"
 
 ROLLING_STATS = [
     "fantasy_points", "carries", "rushing_yards", "rushing_tds",
@@ -168,12 +167,7 @@ def encode_position(df: pl.DataFrame) -> pl.DataFrame:
     return df
 
 
-def time_remaining(deadline: float) -> float:
-    """Seconds until the deadline."""
-    return deadline - time.time()
-
-
-def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame, deadline: float) -> pl.Series:
+def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series:
     train_tagged = train_df.with_columns(pl.lit("train").alias("_split"))
     val_tagged = val_df.with_columns(pl.lit("val").alias("_split"))
     combined = pl.concat([train_tagged, val_tagged])
@@ -209,112 +203,101 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame, deadline: fl
     dval_es = lgb.Dataset(X_train[-n_es:], label=y_train[-n_es:],
                           feature_name=feature_cols, free_raw_data=False)
 
-    BUFFER_S = 10  # seconds reserved for prediction + blending
-    model_preds = []  # list of (name, predictions) for adaptive blending
-
     # --- LightGBM (ES + full retrain) ---
-    if time_remaining(deadline) > BUFFER_S:
-        lgb_params = {"objective": "mae", "metric": "mae", "learning_rate": 0.03,
-                      "num_leaves": 63, "min_child_samples": 30, "subsample": 0.8,
-                      "colsample_bytree": 0.7, "reg_alpha": 0.1, "reg_lambda": 1.0, "verbose": -1}
-        lgb_es = lgb.train(lgb_params, dtrain_es, num_boost_round=1500,
-                           valid_sets=[dval_es],
-                           callbacks=[lgb.early_stopping(50, verbose=False)])
-        dtrain_full = lgb.Dataset(X_train, label=y_train,
-                                  feature_name=feature_cols, free_raw_data=False)
-        lgb_model = lgb.train(lgb_params, dtrain_full, num_boost_round=lgb_es.best_iteration)
-        model_preds.append(("lgb", lgb_model.predict(X_val)))
+    lgb_params = {"objective": "mae", "metric": "mae", "learning_rate": 0.03,
+                  "num_leaves": 63, "min_child_samples": 30, "subsample": 0.8,
+                  "colsample_bytree": 0.7, "reg_alpha": 0.1, "reg_lambda": 1.0, "verbose": -1}
+    lgb_es = lgb.train(lgb_params, dtrain_es, num_boost_round=1500,
+                       valid_sets=[dval_es],
+                       callbacks=[lgb.early_stopping(50, verbose=False)])
+    dtrain_full = lgb.Dataset(X_train, label=y_train,
+                              feature_name=feature_cols, free_raw_data=False)
+    lgb_model = lgb.train(lgb_params, dtrain_full, num_boost_round=lgb_es.best_iteration)
 
     # --- CatBoost (ES + full retrain) ---
-    if time_remaining(deadline) > BUFFER_S:
-        cb_es = CatBoostRegressor(
-            iterations=1000, learning_rate=0.05, depth=6,
-            loss_function="MAE", verbose=0, early_stopping_rounds=50,
-        )
-        cb_es.fit(X_train_clean[:-n_es], y_train[:-n_es],
-                  eval_set=(X_train_clean[-n_es:], y_train[-n_es:]))
-        cb_model = CatBoostRegressor(
-            iterations=cb_es.best_iteration_, learning_rate=0.05, depth=6,
-            loss_function="MAE", verbose=0,
-        )
-        cb_model.fit(X_train_clean, y_train)
-        model_preds.append(("cb", cb_model.predict(X_val_clean)))
+    cb_es = CatBoostRegressor(
+        iterations=1000, learning_rate=0.05, depth=6,
+        loss_function="MAE", verbose=0, early_stopping_rounds=50,
+    )
+    cb_es.fit(X_train_clean[:-n_es], y_train[:-n_es],
+              eval_set=(X_train_clean[-n_es:], y_train[-n_es:]))
+    cb_model = CatBoostRegressor(
+        iterations=cb_es.best_iteration_, learning_rate=0.05, depth=6,
+        loss_function="MAE", verbose=0,
+    )
+    cb_model.fit(X_train_clean, y_train)
 
     # --- XGBoost (ES + full retrain) ---
-    if time_remaining(deadline) > BUFFER_S:
-        dtrain_xgb_es = xgb.DMatrix(X_train_clean[:-n_es], label=y_train[:-n_es],
-                                     feature_names=feature_cols)
-        dval_xgb_es = xgb.DMatrix(X_train_clean[-n_es:], label=y_train[-n_es:],
+    dtrain_xgb_es = xgb.DMatrix(X_train_clean[:-n_es], label=y_train[:-n_es],
+                                 feature_names=feature_cols)
+    dval_xgb_es = xgb.DMatrix(X_train_clean[-n_es:], label=y_train[-n_es:],
+                               feature_names=feature_cols)
+    xgb_es = xgb.train(
+        {"objective": "reg:absoluteerror", "eval_metric": "mae",
+         "learning_rate": 0.05, "max_depth": 6, "subsample": 0.8,
+         "colsample_bytree": 0.7, "verbosity": 0},
+        dtrain_xgb_es, num_boost_round=1000,
+        evals=[(dval_xgb_es, "val")],
+        early_stopping_rounds=50, verbose_eval=False,
+    )
+    dtrain_xgb_full = xgb.DMatrix(X_train_clean, label=y_train,
                                    feature_names=feature_cols)
-        xgb_es = xgb.train(
-            {"objective": "reg:absoluteerror", "eval_metric": "mae",
-             "learning_rate": 0.05, "max_depth": 6, "subsample": 0.8,
-             "colsample_bytree": 0.7, "verbosity": 0},
-            dtrain_xgb_es, num_boost_round=1000,
-            evals=[(dval_xgb_es, "val")],
-            early_stopping_rounds=50, verbose_eval=False,
-        )
-        dtrain_xgb_full = xgb.DMatrix(X_train_clean, label=y_train,
-                                       feature_names=feature_cols)
-        dtest_xgb = xgb.DMatrix(X_val_clean, feature_names=feature_cols)
-        xgb_model = xgb.train(
-            {"objective": "reg:absoluteerror", "eval_metric": "mae",
-             "learning_rate": 0.05, "max_depth": 6, "subsample": 0.8,
-             "colsample_bytree": 0.7, "verbosity": 0},
-            dtrain_xgb_full, num_boost_round=xgb_es.best_iteration,
-        )
-        model_preds.append(("xgb", xgb_model.predict(dtest_xgb)))
+    dtest_xgb = xgb.DMatrix(X_val_clean, feature_names=feature_cols)
+    xgb_model = xgb.train(
+        {"objective": "reg:absoluteerror", "eval_metric": "mae",
+         "learning_rate": 0.05, "max_depth": 6, "subsample": 0.8,
+         "colsample_bytree": 0.7, "verbosity": 0},
+        dtrain_xgb_full, num_boost_round=xgb_es.best_iteration,
+    )
 
-    # --- Ridge (fast, always fits) ---
-    if time_remaining(deadline) > BUFFER_S:
-        scaler = StandardScaler()
-        X_tr_scaled = scaler.fit_transform(X_train_clean)
-        X_val_scaled = scaler.transform(X_val_clean)
-        ridge = Ridge(alpha=10.0)
-        ridge.fit(X_tr_scaled, y_train)
-        model_preds.append(("ridge", ridge.predict(X_val_scaled)))
+    # --- Ridge ---
+    scaler = StandardScaler()
+    X_tr_scaled = scaler.fit_transform(X_train_clean)
+    X_val_scaled = scaler.transform(X_val_clean)
+    ridge = Ridge(alpha=10.0)
+    ridge.fit(X_tr_scaled, y_train)
 
-    # --- PyTorch MLP (trains if time allows, ~60-90s on CPU) ---
-    if time_remaining(deadline) > 60:
-        scaler_mlp = StandardScaler()
-        X_tr_mlp = scaler_mlp.fit_transform(X_train_clean).astype(np.float32)
-        X_val_mlp = scaler_mlp.transform(X_val_clean).astype(np.float32)
+    # --- PyTorch MLP ---
+    scaler_mlp = StandardScaler()
+    X_tr_mlp = scaler_mlp.fit_transform(X_train_clean).astype(np.float32)
+    X_val_mlp = scaler_mlp.transform(X_val_clean).astype(np.float32)
 
-        n_feat = X_tr_mlp.shape[1]
-        mlp = nn.Sequential(
-            nn.Linear(n_feat, 128), nn.ReLU(), nn.Dropout(0.2),
-            nn.Linear(128, 64), nn.ReLU(), nn.Dropout(0.1),
-            nn.Linear(64, 1),
-        )
-        optimizer = torch.optim.Adam(mlp.parameters(), lr=0.001, weight_decay=1e-4)
-        X_tensor = torch.from_numpy(X_tr_mlp)
-        y_tensor = torch.from_numpy(y_train).unsqueeze(1)
+    n_feat = X_tr_mlp.shape[1]
+    mlp = nn.Sequential(
+        nn.Linear(n_feat, 128), nn.ReLU(), nn.Dropout(0.2),
+        nn.Linear(128, 64), nn.ReLU(), nn.Dropout(0.1),
+        nn.Linear(64, 1),
+    )
+    optimizer = torch.optim.Adam(mlp.parameters(), lr=0.001, weight_decay=1e-4)
+    X_tensor = torch.from_numpy(X_tr_mlp)
+    y_tensor = torch.from_numpy(y_train).unsqueeze(1)
 
-        mlp.train()
-        batch_size = 512
-        # Train until we've used half the remaining time
-        mlp_deadline = time.time() + (time_remaining(deadline) - BUFFER_S) * 0.8
-        epoch = 0
-        while time.time() < mlp_deadline and epoch < 100:
-            perm = torch.randperm(len(X_tensor))
-            for i in range(0, len(X_tensor), batch_size):
-                idx = perm[i:i+batch_size]
-                pred = mlp(X_tensor[idx])
-                loss = nn.functional.l1_loss(pred, y_tensor[idx])
-                optimizer.zero_grad()
-                loss.backward()
-                optimizer.step()
-            epoch += 1
+    mlp.train()
+    batch_size = 512
+    for epoch in range(50):
+        perm = torch.randperm(len(X_tensor))
+        for i in range(0, len(X_tensor), batch_size):
+            idx = perm[i:i+batch_size]
+            pred = mlp(X_tensor[idx])
+            loss = nn.functional.l1_loss(pred, y_tensor[idx])
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
 
-        mlp.eval()
-        with torch.no_grad():
-            mlp_preds = mlp(torch.from_numpy(X_val_mlp)).squeeze().numpy()
-        model_preds.append(("mlp", mlp_preds))
+    mlp.eval()
+    with torch.no_grad():
+        mlp_preds = mlp(torch.from_numpy(X_val_mlp)).squeeze().numpy()
 
-    # --- Adaptive blend: weight by model type, normalize to sum=1 ---
-    MODEL_WEIGHTS = {"lgb": 0.3, "cb": 0.3, "xgb": 0.3, "ridge": 0.1, "mlp": 0.15}
-    assert len(model_preds) > 0, "No models completed before deadline"
-    total_w = sum(MODEL_WEIGHTS[name] for name, _ in model_preds)
-    preds = sum(MODEL_WEIGHTS[name] / total_w * p for name, p in model_preds)
+    # --- Blend: weighted average ---
+    W = {"lgb": 0.3, "cb": 0.3, "xgb": 0.3, "ridge": 0.1, "mlp": 0.15}
+    model_preds = [
+        ("lgb", lgb_model.predict(X_val)),
+        ("cb", cb_model.predict(X_val_clean)),
+        ("xgb", xgb_model.predict(dtest_xgb)),
+        ("ridge", ridge.predict(X_val_scaled)),
+        ("mlp", mlp_preds),
+    ]
+    total_w = sum(W[name] for name, _ in model_preds)
+    preds = sum(W[name] / total_w * p for name, p in model_preds)
 
     return pl.Series("predicted", preds)

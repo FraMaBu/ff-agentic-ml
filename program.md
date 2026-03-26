@@ -73,7 +73,7 @@ If performance is plateauing, THINK HARD:
 ## Contract with eval.py
 
 `train.py` must define:
-- `train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame, deadline: float) -> pl.Series` — one predicted fantasy_points value per row in val_df. `deadline` is an absolute `time.time()` value passed by eval.py — the function must return before this time. Use it to schedule models and skip slow ones if time is short. **IMPORTANT:** Be careful about the ordering of predictions!
+- `train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series` — one predicted fantasy_points value per row in val_df. The harness enforces a 5-minute time budget via SIGALRM — if your code doesn't fit, it's killed and logged as a discard. **IMPORTANT:** Be careful about the ordering of the predictions series! It must match the ordering of records in `val_df`!!!
 - `MODEL_TYPE: str` — model class name (e.g., "rolling_avg", "ridge", "xgboost")
 - `DESCRIPTION: str` — one-line summary of what this experiment tries
 

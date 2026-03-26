@@ -3,8 +3,9 @@ Evaluation harness for the autoresearch PoC.
 Immutable during the research loop — do not modify.
 
 Contract: train.py must define:
-    train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
+    train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame, deadline: float) -> pl.Series
     returning one predicted fantasy_points value per row in val_df.
+    deadline is a time.time() value — the absolute time by which the function must return.
 """
 
 import os
@@ -85,7 +86,8 @@ def main():
     signal.alarm(TIME_BUDGET_S)
 
     try:
-        predictions = train_and_predict(train_df, val_df)
+        deadline = start + TIME_BUDGET_S
+        predictions = train_and_predict(train_df, val_df, deadline=deadline)
         runtime_s = time.time() - start
         signal.alarm(0)  # cancel the alarm
     except TimeoutError:

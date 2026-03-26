@@ -1,17 +1,18 @@
 """
 Optimizable script — the agent modifies this file.
-Experiment: LightGBM with multi-window rolling stats, variance, opponent stats, and FFO.
+Experiment: 3-model ensemble with EWMA, early stopping, leak-free team/opp stats.
 """
 
 import polars as pl
 import lightgbm as lgb
+import xgboost as xgb
 import numpy as np
+from catboost import CatBoostRegressor
 
-MODEL_TYPE = "lightgbm"
-DESCRIPTION = "LightGBM: multi-window rolling + variance + opponent + FFO features"
+MODEL_TYPE = "lgb_cb_xgb_blend"
+DESCRIPTION = "Clean rebuild: 3-model ensemble + EWMA + leak-free team/opp stats"
 N_FEATURES = 0
 
-# Core player stats for rolling features
 ROLLING_STATS = [
     "fantasy_points", "carries", "rushing_yards", "rushing_tds",
     "targets", "receptions", "receiving_yards", "receiving_tds",
@@ -21,7 +22,6 @@ ROLLING_STATS = [
     "target_share", "wopr",
 ]
 
-# Additional stats for single-window rolling
 EXTRA_ROLLING = [
     "ffo_total_fp_exp", "ffo_total_fp_diff",
     "ffo_total_yards_exp", "ffo_total_td_exp",
@@ -30,65 +30,128 @@ EXTRA_ROLLING = [
     "ng_time_to_throw", "ng_aggressiveness",
     "pfr_rec_drops", "pfr_rush_broken_tackles",
     "pfr_times_pressured", "pfr_bad_throws",
+    "racr", "pacr", "passing_cpoe",
 ]
 
-# Pre-game context features
+OPP_STATS = [
+    "opp_passing_yards", "opp_rushing_yards",
+    "opp_passing_tds", "opp_rushing_tds",
+    "opp_passing_epa", "opp_rushing_epa",
+]
+
+TEAM_STATS = [
+    "tm_passing_yards", "tm_rushing_yards",
+    "tm_passing_tds", "tm_rushing_tds",
+    "tm_passing_epa", "tm_rushing_epa",
+]
+
 CONTEXT_FEATURES = ["spread_line", "total_line", "is_home"]
-
-# Static player features
 PLAYER_FEATURES = ["years_exp"]
-
 WINDOWS = [3, 6]
+
+EWMA_STATS = ["fantasy_points", "targets", "carries", "receptions",
+              "passing_yards", "rushing_yards", "receiving_yards"]
 
 
 def build_rolling_features(df: pl.DataFrame) -> pl.DataFrame:
-    """Compute per-player rolling stats with multiple windows, shifted to avoid leakage."""
     df = df.with_row_index("_orig_idx")
     df = df.sort("player_id", "season", "week")
 
     roll_exprs = []
-
-    # Multi-window rolling means for core stats
     for col in ROLLING_STATS:
         if col not in df.columns:
             continue
         shifted = pl.col(col).shift(1).over("player_id")
         for w in WINDOWS:
             roll_exprs.append(
-                shifted
-                .rolling_mean(window_size=w, min_periods=1)
-                .over("player_id")
-                .alias(f"roll{w}_{col}")
+                shifted.rolling_mean(window_size=w, min_periods=1)
+                .over("player_id").alias(f"roll{w}_{col}")
             )
-        # Rolling std for key stats (variance signal)
         if col in ("fantasy_points", "targets", "carries", "receptions", "passing_yards"):
             roll_exprs.append(
-                shifted
-                .rolling_std(window_size=6, min_periods=2)
-                .over("player_id")
-                .alias(f"std6_{col}")
+                shifted.rolling_std(window_size=6, min_periods=2)
+                .over("player_id").alias(f"std6_{col}")
             )
 
-    # Single-window rolling for extra stats
+    # Rolling max/min for fantasy points
+    if "fantasy_points" in df.columns:
+        shifted_fp = pl.col("fantasy_points").shift(1).over("player_id")
+        roll_exprs.append(
+            shifted_fp.rolling_max(window_size=6, min_periods=1)
+            .over("player_id").alias("max6_fantasy_points")
+        )
+        roll_exprs.append(
+            shifted_fp.rolling_min(window_size=6, min_periods=1)
+            .over("player_id").alias("min6_fantasy_points")
+        )
+
     for col in EXTRA_ROLLING:
         if col not in df.columns:
             continue
         roll_exprs.append(
-            pl.col(col)
-            .shift(1)
-            .rolling_mean(window_size=4, min_periods=1)
-            .over("player_id")
-            .alias(f"roll4_{col}")
+            pl.col(col).shift(1).rolling_mean(window_size=4, min_periods=1)
+            .over("player_id").alias(f"roll4_{col}")
         )
 
-    # Last-week value (momentum signal)
     for col in ["fantasy_points", "targets", "carries", "receptions"]:
         if col in df.columns:
             roll_exprs.append(
                 pl.col(col).shift(1).over("player_id").alias(f"lag1_{col}")
             )
 
+    # EWMA features
+    for col in EWMA_STATS:
+        if col not in df.columns:
+            continue
+        roll_exprs.append(
+            pl.col(col).shift(1).ewm_mean(alpha=0.3, min_periods=1)
+            .over("player_id").alias(f"ewm_{col}")
+        )
+
     df = df.with_columns(roll_exprs)
+
+    # --- Leak-free team/opp rolling stats ---
+    # Deduplicate to 1 row per (team, week) before computing rolling
+    opp_cols = [c for c in OPP_STATS if c in df.columns]
+    if opp_cols:
+        opp_df = (
+            df.select(["opponent_team", "season", "week"] + opp_cols)
+            .unique(subset=["opponent_team", "season", "week"])
+            .sort("opponent_team", "season", "week")
+        )
+        opp_roll = []
+        for col in opp_cols:
+            opp_roll.append(
+                pl.col(col).shift(1).rolling_mean(window_size=6, min_periods=1)
+                .over("opponent_team").alias(f"opp_roll6_{col}")
+            )
+        opp_df = opp_df.with_columns(opp_roll)
+        df = df.join(
+            opp_df.select(["opponent_team", "season", "week"]
+                          + [f"opp_roll6_{c}" for c in opp_cols]),
+            on=["opponent_team", "season", "week"], how="left",
+        )
+
+    tm_cols = [c for c in TEAM_STATS if c in df.columns]
+    if tm_cols:
+        tm_df = (
+            df.select(["team", "season", "week"] + tm_cols)
+            .unique(subset=["team", "season", "week"])
+            .sort("team", "season", "week")
+        )
+        tm_roll = []
+        for col in tm_cols:
+            tm_roll.append(
+                pl.col(col).shift(1).rolling_mean(window_size=4, min_periods=1)
+                .over("team").alias(f"tm_roll4_{col}")
+            )
+        tm_df = tm_df.with_columns(tm_roll)
+        df = df.join(
+            tm_df.select(["team", "season", "week"]
+                          + [f"tm_roll4_{c}" for c in tm_cols]),
+            on=["team", "season", "week"], how="left",
+        )
+
     df = df.sort("_orig_idx").drop("_orig_idx")
     return df
 
@@ -104,47 +167,82 @@ def encode_position(df: pl.DataFrame) -> pl.DataFrame:
 def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series:
     global N_FEATURES
 
-    # Tag and combine
     train_tagged = train_df.with_columns(pl.lit("train").alias("_split"))
     val_tagged = val_df.with_columns(pl.lit("val").alias("_split"))
     combined = pl.concat([train_tagged, val_tagged])
 
-    # Build features
     combined = build_rolling_features(combined)
     combined = encode_position(combined)
+    combined = combined.with_columns(
+        pl.col("depth_team").cast(pl.Float32).fill_null(3.0).alias("depth_num"),
+        pl.col("week").cast(pl.Float32).alias("week_num"),
+    )
 
-    # Collect all generated feature columns
-    roll_cols = [c for c in combined.columns if c.startswith(("roll", "std6_", "lag1_"))]
+    roll_cols = [c for c in combined.columns
+                 if c.startswith(("roll", "std6_", "lag1_", "opp_roll", "tm_roll",
+                                  "ewm_", "max6_", "min6_"))]
     pos_cols = [f"pos_{p}" for p in ["QB", "RB", "WR", "TE"]]
-    feature_cols = roll_cols + CONTEXT_FEATURES + PLAYER_FEATURES + pos_cols
+    feature_cols = roll_cols + CONTEXT_FEATURES + PLAYER_FEATURES + pos_cols + ["depth_num", "week_num"]
 
-    # Split back
     n_train = len(train_df)
     train_data = combined.head(n_train)
     val_data = combined.tail(len(val_df))
 
-    # Prepare arrays
     X_train = train_data.select(feature_cols).to_numpy().astype(np.float32)
     y_train = train_data["fantasy_points"].to_numpy().astype(np.float32)
     X_val = val_data.select(feature_cols).to_numpy().astype(np.float32)
 
     N_FEATURES = len(feature_cols)
 
-    # Train LightGBM
-    dtrain = lgb.Dataset(X_train, label=y_train, feature_name=feature_cols, free_raw_data=False)
+    X_train_clean = np.nan_to_num(X_train, nan=0.0)
+    X_val_clean = np.nan_to_num(X_val, nan=0.0)
 
-    params = {
-        "objective": "mae",
-        "metric": "mae",
-        "learning_rate": 0.05,
-        "num_leaves": 31,
-        "min_child_samples": 50,
-        "subsample": 0.8,
-        "colsample_bytree": 0.8,
-        "verbose": -1,
-    }
+    # Early stopping split
+    n_es = int(len(X_train) * 0.2)
 
-    model = lgb.train(params, dtrain, num_boost_round=500)
+    # --- LightGBM ---
+    dtrain = lgb.Dataset(X_train[:-n_es], label=y_train[:-n_es],
+                         feature_name=feature_cols, free_raw_data=False)
+    dval_lgb = lgb.Dataset(X_train[-n_es:], label=y_train[-n_es:],
+                           feature_name=feature_cols, free_raw_data=False)
 
-    preds = model.predict(X_val)
+    lgb_model = lgb.train(
+        {"objective": "mae", "metric": "mae", "learning_rate": 0.03,
+         "num_leaves": 63, "min_child_samples": 30, "subsample": 0.8,
+         "colsample_bytree": 0.7, "reg_alpha": 0.1, "reg_lambda": 1.0, "verbose": -1},
+        dtrain, num_boost_round=1500,
+        valid_sets=[dval_lgb],
+        callbacks=[lgb.early_stopping(50, verbose=False)],
+    )
+    lgb_preds = lgb_model.predict(X_val)
+
+    # --- CatBoost ---
+    cb_model = CatBoostRegressor(
+        iterations=1000, learning_rate=0.05, depth=6,
+        loss_function="MAE", verbose=0, early_stopping_rounds=50,
+    )
+    cb_model.fit(X_train_clean[:-n_es], y_train[:-n_es],
+                 eval_set=(X_train_clean[-n_es:], y_train[-n_es:]))
+    cb_preds = cb_model.predict(X_val_clean)
+
+    # --- XGBoost ---
+    dtrain_xgb = xgb.DMatrix(X_train_clean[:-n_es], label=y_train[:-n_es],
+                              feature_names=feature_cols)
+    dval_xgb = xgb.DMatrix(X_train_clean[-n_es:], label=y_train[-n_es:],
+                            feature_names=feature_cols)
+    dtest_xgb = xgb.DMatrix(X_val_clean, feature_names=feature_cols)
+
+    xgb_model = xgb.train(
+        {"objective": "reg:absoluteerror", "eval_metric": "mae",
+         "learning_rate": 0.05, "max_depth": 6, "subsample": 0.8,
+         "colsample_bytree": 0.7, "verbosity": 0},
+        dtrain_xgb, num_boost_round=1000,
+        evals=[(dval_xgb, "val")],
+        early_stopping_rounds=50, verbose_eval=False,
+    )
+    xgb_preds = xgb_model.predict(dtest_xgb)
+
+    # Equal blend
+    preds = (lgb_preds + cb_preds + xgb_preds) / 3.0
+
     return pl.Series("predicted", preds)

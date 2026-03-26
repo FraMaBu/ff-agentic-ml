@@ -23,7 +23,7 @@ To set up a new experiment session run:
    - `eval.py` — fixed evaluation harness. Do not modify.
    - `train.py` — the file you modify.
 4. **Verify data exists:** Check that `data/train.parquet` and `data/val.parquet` exist. If not, tell the human to run `python prepare.py`.
-5. **Understand current status:** if `results.tsv` exists, read it and previous session reports in `docs/` to learn about previous insights.
+5. **Understand current status:** if `results.tsv` exists, read it. Check `docs/` for status reports from previous sessions (created by the `/check-status` skill) to learn about previous insights.
 6. **Confirm and go.**
 
 Once you get confirmation, kick off the experimentation.

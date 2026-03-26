@@ -59,10 +59,10 @@ def get_git_hash() -> str:
 
 def log_result(experiment_id: int, commit: str, mae: float,
                description: str, status: str, model_type: str,
-               n_features: int, runtime_s: float):
+               runtime_s: float):
     """Append one row to results.tsv."""
-    header = "id\tcommit\tmae\tdescription\tstatus\tmodel_type\tn_features\truntime_s\n"
-    row = f"{experiment_id}\t{commit}\t{mae:.2f}\t{description}\t{status}\t{model_type}\t{n_features}\t{runtime_s:.1f}\n"
+    header = "id\tcommit\tmae\tdescription\tstatus\tmodel_type\truntime_s\n"
+    row = f"{experiment_id}\t{commit}\t{mae:.2f}\t{description}\t{status}\t{model_type}\t{runtime_s:.1f}\n"
 
     if not os.path.exists(RESULTS_FILE):
         with open(RESULTS_FILE, "w") as f:
@@ -106,7 +106,7 @@ def main():
         commit = get_git_hash()
         log_result(experiment_id, commit, mae=999.0,
                    description=f"TIMEOUT: {DESCRIPTION}", status="discard",
-                   model_type=MODEL_TYPE, n_features=0, runtime_s=runtime_s)
+                   model_type=MODEL_TYPE, runtime_s=runtime_s)
         sys.exit(1)
 
     # Validate predictions
@@ -133,15 +133,11 @@ def main():
     else:
         status = "discard"
 
-    # Count features used — train.py can set N_FEATURES during execution
-    import train as _train_mod
-    n_features = getattr(_train_mod, "N_FEATURES", train_df.shape[1] - 1)
-
     # Log
     experiment_id = get_next_experiment_id()
     commit = get_git_hash()
     log_result(experiment_id, commit, mae, DESCRIPTION, status,
-               MODEL_TYPE, n_features, runtime_s)
+               MODEL_TYPE, runtime_s)
 
     # Report
     print(f"\n{'='*50}")

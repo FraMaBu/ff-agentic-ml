@@ -16,7 +16,6 @@ import torch.nn as nn
 
 MODEL_TYPE = "lgb_cb_xgb_blend"
 DESCRIPTION = "Add PyTorch MLP as 5th model (deadline-aware, trains if time allows)"
-N_FEATURES = 0
 
 ROLLING_STATS = [
     "fantasy_points", "carries", "rushing_yards", "rushing_tds",
@@ -175,8 +174,6 @@ def time_remaining(deadline: float) -> float:
 
 
 def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame, deadline: float) -> pl.Series:
-    global N_FEATURES
-
     train_tagged = train_df.with_columns(pl.lit("train").alias("_split"))
     val_tagged = val_df.with_columns(pl.lit("val").alias("_split"))
     combined = pl.concat([train_tagged, val_tagged])
@@ -201,8 +198,6 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame, deadline: fl
     X_train = train_data.select(feature_cols).to_numpy().astype(np.float32)
     y_train = train_data["fantasy_points"].to_numpy().astype(np.float32)
     X_val = val_data.select(feature_cols).to_numpy().astype(np.float32)
-
-    N_FEATURES = len(feature_cols)
 
     X_train_clean = np.nan_to_num(X_train, nan=0.0)
     X_val_clean = np.nan_to_num(X_val, nan=0.0)

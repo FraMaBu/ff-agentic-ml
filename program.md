@@ -4,13 +4,13 @@
 
 Minimize MAE on half-PPR fantasy point predictions for offensive skill positions (QB, RB, WR, TE). The current best MAE is recorded in `results.tsv`. Beat it.
 
-## Strategy
+## Scope
 
 The initial benchmark is a 3-game rolling average of fantasy points — the first experiment establishes this baseline. After that, the goal is to beat the current best MAE in `results.tsv`. You have full creative freedom in how you approach improvements.
 
 **Available modeling libraries:** LightGBM, CatBoost, XGBoost, scikit-learn, statsmodels, PyMC, scipy, PyTorch, NGBoost
 
-**Available data:** ~184 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, Next Gen Stats (passing/receiving/rushing), PFR advanced stats, team-level stats, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details.
+**Available data:** ~184 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, Next Gen Stats (passing/receiving/rushing), PFR advanced stats, team-level stats, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details. See Common Pitfalls section for data handling guidelines.
 
 ## Setup
 
@@ -103,5 +103,4 @@ Position: `position` (QB, RB, WR, TE)
 
 - **Data leakage:** Never use current-week or future-week actuals as features. All features must be computable before the game starts. In particular, the team-level columns (`tm_passing_yards`, `opp_rushing_epa`, etc.) are **current-game actuals**, not pre-game aggregates. Using them raw inflates results by ~0.5 MAE. Instead, compute per-team lagged rolling averages grouped by `team` (not `player_id`) and join back.
 - **Row ordering after lag computation:** When combining train+val to compute rolling/lag features, sorting by `(player_id, season, week)` changes row order. If you then filter val rows back, the predictions will be in sorted order, not the original `val_df` order — silently corrupting MAE. Always tag rows with a `_orig_idx` (via `with_row_index`) before combining and restore order with `.sort("_orig_idx")` after filtering.
-- **Over-engineering:** A marginal gain from a fragile 500-line combination of models is worse than a robust 50-line model.
-- **Ignoring failures:** When an experiment is discarded, understand why before trying the next thing. Check `results.tsv` for patterns.
+- **Ignoring failures:** When an experiment is discarded, understand why before trying the next thing. Check `results.tsv` regurlarly for patterns.

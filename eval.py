@@ -17,7 +17,7 @@ import polars as pl
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 RESULTS_FILE = os.path.join(os.path.dirname(__file__), "results.tsv")
 TARGET_COL = "fantasy_points"
-TIME_BUDGET_S = 120  # 2 minutes
+TIME_BUDGET_S = 300  # 5 minutes
 
 
 class TimeoutError(Exception):

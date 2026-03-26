@@ -8,18 +8,9 @@ Minimize MAE on half-PPR fantasy point predictions for offensive skill positions
 
 The initial benchmark is a 3-game rolling average of fantasy points — the first experiment establishes this baseline. After that, the goal is to beat the current best MAE in `results.tsv`. You have full creative freedom in how you approach improvements.
 
-**Available modeling libraries:** LightGBM, CatBoost, XGBoost, scikit-learn, statsmodels, PyMC, scipy
+**Available modeling libraries:** LightGBM, CatBoost, XGBoost, scikit-learn, statsmodels, PyMC, scipy, PyTorch, NGBoost
 
 **Available data:** ~184 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, Next Gen Stats (passing/receiving/rushing), PFR advanced stats, team-level stats, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details.
-
-**Levers you can pull:**
-- Model selection (tree models, linear models, Bayesian hierarchical models, statistical models, or combinations)
-- Feature engineering (rolling windows, lags, interactions, transformations — but never leak current/future actuals)
-- Target transformation
-- Combine and mix models (ensemble, two-stage, meta-learning)
-- Position-aware modeling
-- Loss function choice
-- Regularization and hyperparameter tuning
 
 ## Setup
 
@@ -41,7 +32,7 @@ Once you get confirmation, kick off the experimentation.
 
 1. **You may only modify `train.py`.** Everything else is locked: `program.md` (this file), `eval.py`, `prepare.py`, `data/`. Do not touch them.
 2. **Run every experiment with `python eval.py`.** It loads the data, calls your `train_and_predict`, computes MAE, and logs the result. You never compute MAE yourself.
-3. **Each experiment has a 2-minute time budget.** If `train_and_predict` exceeds 120 seconds, it is killed and logged as a discard.
+3. **Each experiment has a 5-minute time budget.** If `train_and_predict` exceeds 300 seconds, it is killed and logged as a discard.
 4. **Do not install new packages or add dependencies.** Use only what's available in the virtual environment.
 5. **`results.tsv` is append-only.** Never delete, overwrite, or edit existing rows. Only new results may be appended.
 

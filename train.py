@@ -8,9 +8,11 @@ import lightgbm as lgb
 import xgboost as xgb
 import numpy as np
 from catboost import CatBoostRegressor
+from sklearn.linear_model import Ridge
+from sklearn.preprocessing import StandardScaler
 
 MODEL_TYPE = "lgb_cb_xgb_blend"
-DESCRIPTION = "Clean rebuild: 3-model ensemble + EWMA + leak-free team/opp stats"
+DESCRIPTION = "Retrain on full data with ES-determined rounds + Ridge as 4th model"
 N_FEATURES = 0
 
 ROLLING_STATS = [
@@ -197,52 +199,84 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame) -> pl.Series
     X_train_clean = np.nan_to_num(X_train, nan=0.0)
     X_val_clean = np.nan_to_num(X_val, nan=0.0)
 
-    # Early stopping split
+    # Early stopping split to determine best iterations
     n_es = int(len(X_train) * 0.2)
 
-    # --- LightGBM ---
-    dtrain = lgb.Dataset(X_train[:-n_es], label=y_train[:-n_es],
-                         feature_name=feature_cols, free_raw_data=False)
-    dval_lgb = lgb.Dataset(X_train[-n_es:], label=y_train[-n_es:],
-                           feature_name=feature_cols, free_raw_data=False)
+    # --- Step 1: Find best iterations via early stopping ---
+    dtrain_es = lgb.Dataset(X_train[:-n_es], label=y_train[:-n_es],
+                            feature_name=feature_cols, free_raw_data=False)
+    dval_es = lgb.Dataset(X_train[-n_es:], label=y_train[-n_es:],
+                          feature_name=feature_cols, free_raw_data=False)
 
-    lgb_model = lgb.train(
-        {"objective": "mae", "metric": "mae", "learning_rate": 0.03,
-         "num_leaves": 63, "min_child_samples": 30, "subsample": 0.8,
-         "colsample_bytree": 0.7, "reg_alpha": 0.1, "reg_lambda": 1.0, "verbose": -1},
-        dtrain, num_boost_round=1500,
-        valid_sets=[dval_lgb],
-        callbacks=[lgb.early_stopping(50, verbose=False)],
-    )
+    lgb_params = {"objective": "mae", "metric": "mae", "learning_rate": 0.03,
+                  "num_leaves": 63, "min_child_samples": 30, "subsample": 0.8,
+                  "colsample_bytree": 0.7, "reg_alpha": 0.1, "reg_lambda": 1.0, "verbose": -1}
+
+    lgb_es = lgb.train(lgb_params, dtrain_es, num_boost_round=1500,
+                       valid_sets=[dval_es],
+                       callbacks=[lgb.early_stopping(50, verbose=False)])
+    best_lgb_rounds = lgb_es.best_iteration
+
+    # --- Step 2: Retrain on ALL training data with best iterations ---
+
+    # --- LightGBM (full data) ---
+    dtrain_full = lgb.Dataset(X_train, label=y_train,
+                              feature_name=feature_cols, free_raw_data=False)
+    lgb_model = lgb.train(lgb_params, dtrain_full, num_boost_round=best_lgb_rounds)
     lgb_preds = lgb_model.predict(X_val)
 
-    # --- CatBoost ---
-    cb_model = CatBoostRegressor(
+    # --- CatBoost (full data, use ES to find best iter first) ---
+    cb_es = CatBoostRegressor(
         iterations=1000, learning_rate=0.05, depth=6,
         loss_function="MAE", verbose=0, early_stopping_rounds=50,
     )
-    cb_model.fit(X_train_clean[:-n_es], y_train[:-n_es],
-                 eval_set=(X_train_clean[-n_es:], y_train[-n_es:]))
+    cb_es.fit(X_train_clean[:-n_es], y_train[:-n_es],
+              eval_set=(X_train_clean[-n_es:], y_train[-n_es:]))
+    best_cb_rounds = cb_es.best_iteration_
+
+    cb_model = CatBoostRegressor(
+        iterations=best_cb_rounds, learning_rate=0.05, depth=6,
+        loss_function="MAE", verbose=0,
+    )
+    cb_model.fit(X_train_clean, y_train)
     cb_preds = cb_model.predict(X_val_clean)
 
-    # --- XGBoost ---
-    dtrain_xgb = xgb.DMatrix(X_train_clean[:-n_es], label=y_train[:-n_es],
-                              feature_names=feature_cols)
-    dval_xgb = xgb.DMatrix(X_train_clean[-n_es:], label=y_train[-n_es:],
-                            feature_names=feature_cols)
-    dtest_xgb = xgb.DMatrix(X_val_clean, feature_names=feature_cols)
+    # --- XGBoost (full data) ---
+    dtrain_xgb_es = xgb.DMatrix(X_train_clean[:-n_es], label=y_train[:-n_es],
+                                 feature_names=feature_cols)
+    dval_xgb_es = xgb.DMatrix(X_train_clean[-n_es:], label=y_train[-n_es:],
+                               feature_names=feature_cols)
+    xgb_es = xgb.train(
+        {"objective": "reg:absoluteerror", "eval_metric": "mae",
+         "learning_rate": 0.05, "max_depth": 6, "subsample": 0.8,
+         "colsample_bytree": 0.7, "verbosity": 0},
+        dtrain_xgb_es, num_boost_round=1000,
+        evals=[(dval_xgb_es, "val")],
+        early_stopping_rounds=50, verbose_eval=False,
+    )
+    best_xgb_rounds = xgb_es.best_iteration
 
+    dtrain_xgb_full = xgb.DMatrix(X_train_clean, label=y_train,
+                                   feature_names=feature_cols)
+    dtest_xgb = xgb.DMatrix(X_val_clean, feature_names=feature_cols)
     xgb_model = xgb.train(
         {"objective": "reg:absoluteerror", "eval_metric": "mae",
          "learning_rate": 0.05, "max_depth": 6, "subsample": 0.8,
          "colsample_bytree": 0.7, "verbosity": 0},
-        dtrain_xgb, num_boost_round=1000,
-        evals=[(dval_xgb, "val")],
-        early_stopping_rounds=50, verbose_eval=False,
+        dtrain_xgb_full, num_boost_round=best_xgb_rounds,
     )
     xgb_preds = xgb_model.predict(dtest_xgb)
 
-    # Equal blend
-    preds = (lgb_preds + cb_preds + xgb_preds) / 3.0
+    # --- Ridge regression (linear model for diversity) ---
+    scaler = StandardScaler()
+    X_tr_scaled = scaler.fit_transform(X_train_clean)
+    X_val_scaled = scaler.transform(X_val_clean)
+
+    ridge = Ridge(alpha=10.0)
+    ridge.fit(X_tr_scaled, y_train)
+    ridge_preds = ridge.predict(X_val_scaled)
+
+    # Blend: GBMs weighted higher, Ridge lower
+    preds = 0.3 * lgb_preds + 0.3 * cb_preds + 0.3 * xgb_preds + 0.1 * ridge_preds
 
     return pl.Series("predicted", preds)

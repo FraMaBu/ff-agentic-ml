@@ -11,9 +11,12 @@ from catboost import CatBoostRegressor
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
 import time
+import torch
+import torch.nn as nn
+torch.set_num_threads(1)  # avoid thread contention on macOS
 
 MODEL_TYPE = "lgb_cb_xgb_blend"
-DESCRIPTION = "Deadline-aware scheduling + MLP when time allows"
+DESCRIPTION = "Add PyTorch MLP as 5th model (deadline-aware, trains if time allows)"
 N_FEATURES = 0
 
 ROLLING_STATS = [
@@ -277,8 +280,45 @@ def train_and_predict(train_df: pl.DataFrame, val_df: pl.DataFrame, deadline: fl
         ridge.fit(X_tr_scaled, y_train)
         model_preds.append(("ridge", ridge.predict(X_val_scaled)))
 
+    # --- PyTorch MLP (trains if time allows, ~60-90s on CPU) ---
+    if time_remaining(deadline) > 60:
+        scaler_mlp = StandardScaler()
+        X_tr_mlp = scaler_mlp.fit_transform(X_train_clean).astype(np.float32)
+        X_val_mlp = scaler_mlp.transform(X_val_clean).astype(np.float32)
+
+        n_feat = X_tr_mlp.shape[1]
+        mlp = nn.Sequential(
+            nn.Linear(n_feat, 128), nn.ReLU(), nn.Dropout(0.2),
+            nn.Linear(128, 64), nn.ReLU(), nn.Dropout(0.1),
+            nn.Linear(64, 1),
+        )
+        optimizer = torch.optim.Adam(mlp.parameters(), lr=0.001, weight_decay=1e-4)
+        X_tensor = torch.from_numpy(X_tr_mlp)
+        y_tensor = torch.from_numpy(y_train).unsqueeze(1)
+
+        mlp.train()
+        batch_size = 512
+        # Train until we've used half the remaining time
+        mlp_deadline = time.time() + (time_remaining(deadline) - BUFFER_S) * 0.8
+        epoch = 0
+        while time.time() < mlp_deadline and epoch < 100:
+            perm = torch.randperm(len(X_tensor))
+            for i in range(0, len(X_tensor), batch_size):
+                idx = perm[i:i+batch_size]
+                pred = mlp(X_tensor[idx])
+                loss = nn.functional.l1_loss(pred, y_tensor[idx])
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+            epoch += 1
+
+        mlp.eval()
+        with torch.no_grad():
+            mlp_preds = mlp(torch.from_numpy(X_val_mlp)).squeeze().numpy()
+        model_preds.append(("mlp", mlp_preds))
+
     # --- Adaptive blend: weight by model type, normalize to sum=1 ---
-    MODEL_WEIGHTS = {"lgb": 0.3, "cb": 0.3, "xgb": 0.3, "ridge": 0.1}
+    MODEL_WEIGHTS = {"lgb": 0.3, "cb": 0.3, "xgb": 0.3, "ridge": 0.1, "mlp": 0.15}
     assert len(model_preds) > 0, "No models completed before deadline"
     total_w = sum(MODEL_WEIGHTS[name] for name, _ in model_preds)
     preds = sum(MODEL_WEIGHTS[name] / total_w * p for name, p in model_preds)

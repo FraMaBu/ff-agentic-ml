@@ -15,6 +15,15 @@ import signal
 import subprocess
 import polars as pl
 
+# Environment hardening — prevent threading issues with PyTorch on macOS
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+try:
+    import torch
+    torch.set_num_threads(1)
+except ImportError:
+    pass
+
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 RESULTS_FILE = os.path.join(os.path.dirname(__file__), "results.tsv")
 TARGET_COL = "fantasy_points"

@@ -13,7 +13,6 @@ from sklearn.preprocessing import StandardScaler
 import time
 import torch
 import torch.nn as nn
-torch.set_num_threads(1)  # avoid thread contention on macOS
 
 MODEL_TYPE = "lgb_cb_xgb_blend"
 DESCRIPTION = "Add PyTorch MLP as 5th model (deadline-aware, trains if time allows)"

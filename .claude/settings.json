@@ -1,4 +1,8 @@
 {
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true
+  },
   "permissions": {
     "allow": [
       "Read",
@@ -7,10 +11,13 @@
       "Edit",
       "Write",
       "Bash(python *)",
+      "Bash(.venv/bin/python *)",
       "Bash(git *)",
       "Bash(cat *)",
       "Bash(echo *)",
       "Bash(source *)",
+      "Bash(ls *)",
+      "Bash(mkdir *)",
       "Bash(pip install -r requirements.txt)"
     ]
   }

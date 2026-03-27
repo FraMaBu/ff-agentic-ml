@@ -1,9 +1,14 @@
 .venv/
-data/
 __pycache__/
-results.tsv
-run.log
 *.pyc
 catboost_info/
-docs/assets/
-models/
+results.tsv
+run.log
+
+# Ignore contents but keep directory structure
+data/*
+!data/.gitkeep
+docs/assets/*
+!docs/assets/.gitkeep
+models/*
+!models/.gitkeep

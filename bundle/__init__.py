@@ -11,9 +11,6 @@ Public contract:
     METADATA: dict
 
 The fitted model is a single L1 LightGBM (val MAE 4.20 / held-out-2025 4.15).
-The spec's "LightGBM+CatBoost+MLP ensemble" was not adopted: the extra models
-were measured to add nothing (residuals 0.996-correlated). The contract is
-model-agnostic, so this single-model bundle satisfies it.
 """
 
 import os
@@ -78,7 +75,8 @@ def predict(raw_frames: dict, as_of: dict) -> pl.DataFrame:
     """One row per eligible player for the upcoming (season, week)."""
     if not isinstance(as_of, dict) or "season" not in as_of or "week" not in as_of:
         raise ValueError("as_of must be a dict with integer 'season' and 'week'")
-    int(as_of["season"]); int(as_of["week"])  # fail fast on non-int
+    int(as_of["season"])
+    int(as_of["week"])  # fail fast on non-int
     if not isinstance(raw_frames, dict):
         raise ValueError("raw_frames must be a dict[str, polars.DataFrame]")
     for s in _CRITICAL:
@@ -109,7 +107,13 @@ def predict(raw_frames: dict, as_of: dict) -> pl.DataFrame:
 
 
 def _empty_output() -> pl.DataFrame:
-    return pl.DataFrame(schema={
-        "player_id": pl.String, "player_name": pl.String, "team": pl.String,
-        "position": pl.String, "opponent": pl.String, "projected_points": pl.Float64,
-    })
+    return pl.DataFrame(
+        schema={
+            "player_id": pl.String,
+            "player_name": pl.String,
+            "team": pl.String,
+            "position": pl.String,
+            "opponent": pl.String,
+            "projected_points": pl.Float64,
+        }
+    )

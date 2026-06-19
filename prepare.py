@@ -51,6 +51,21 @@ def download_all():
     return datasets
 
 
+def load_cached_raw() -> dict:
+    """Load previously-downloaded raw frames from data/raw/ instead of hitting
+    the network. Used for deterministic, offline regeneration of the splits
+    (set env var PREPARE_USE_CACHE=1) — e.g. re-running the joins after a
+    pipeline fix without re-downloading every source."""
+    raw_dir = os.path.join(DATA_DIR, "raw")
+    datasets = {}
+    for fn in sorted(os.listdir(raw_dir)):
+        if fn.endswith(".parquet"):
+            name = fn[: -len(".parquet")]
+            datasets[name] = pl.read_parquet(os.path.join(raw_dir, fn))
+            print(f"  (cached) {name}: {datasets[name].shape[0]} rows")
+    return datasets
+
+
 def build_id_map(rosters: pl.DataFrame) -> pl.DataFrame:
     """Build a mapping from pfr_id to gsis_id using rosters."""
     return (
@@ -121,6 +136,17 @@ def join_schedules(df: pl.DataFrame, schedules: pl.DataFrame) -> pl.DataFrame:
     df = df.with_columns(
         (pl.col("team") == pl.col("home_team")).cast(pl.Int8).alias("is_home")
     )
+    # Sign the spread to the player's OWN team perspective. `spread_line` is a
+    # single game-level number from the home team's view (positive => home
+    # favored); flip it for the away team so the value becomes each team's own
+    # expected margin (positive => that team favored) instead of both teams
+    # sharing the home-perspective number.
+    df = df.with_columns(
+        pl.when(pl.col("team") == pl.col("home_team"))
+          .then(pl.col("spread_line"))
+          .otherwise(-pl.col("spread_line"))
+          .alias("spread_line")
+    )
     return df.drop("home_team", "away_team")
 
 
@@ -158,15 +184,104 @@ def join_rosters(df: pl.DataFrame, rosters: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def join_depth_charts(df: pl.DataFrame, depth_charts: pl.DataFrame) -> pl.DataFrame:
-    """Add depth chart rank."""
-    dc = (
-        depth_charts
-        .filter(pl.col("gsis_id").is_not_null())
-        .select("gsis_id", "season", "week", "depth_team",
-                pl.col("depth_position").alias("dc_depth_position"))
-        .unique(subset=["gsis_id", "season", "week"])
+def _kickoffs(schedules: pl.DataFrame) -> pl.DataFrame:
+    """One row PER TEAM per game with a UTC kickoff timestamp."""
+    g = (
+        schedules
+        .filter(pl.col("gameday").is_not_null())
+        .with_columns(
+            (pl.col("gameday") + " " + pl.col("gametime").fill_null("13:00"))
+            .str.to_datetime("%Y-%m-%d %H:%M", time_zone="America/New_York",
+                             strict=False)
+            .dt.convert_time_zone("UTC")
+            .alias("_kick")
+        )
+        .filter(pl.col("_kick").is_not_null())
     )
+    home = g.select(pl.col("home_team").alias("team"),
+                    pl.col("season").cast(pl.Int32), pl.col("week").cast(pl.Int32), "_kick")
+    away = g.select(pl.col("away_team").alias("team"),
+                    pl.col("season").cast(pl.Int32), pl.col("week").cast(pl.Int32), "_kick")
+    return pl.concat([home, away]).sort("_kick")
+
+
+def _depth_to_weekly(depth_charts: pl.DataFrame,
+                     schedules: pl.DataFrame) -> pl.DataFrame:
+    """Normalize depth charts to one row per (gsis_id, season, week) carrying a
+    numeric depth rank, handling BOTH nflverse schemas:
+
+      * old weekly schema (<=2024): explicit season/week + `depth_team` (1/2/3).
+      * new daily-snapshot schema (2025+): keyed by `dt`/`pos_rank` with no
+        season/week. Each snapshot is assigned to the (season, week) whose
+        kickoff it most recently precedes (per team, as-of backward), and
+        `pos_rank` is used as the depth rank.
+
+    Resilient to receiving only one schema (missing columns => branch skipped).
+    """
+    cols = set(depth_charts.columns)
+    parts = []
+
+    # --- old weekly schema -------------------------------------------------
+    if "depth_team" in cols:
+        old = (
+            depth_charts
+            .filter(pl.col("gsis_id").is_not_null() & pl.col("depth_team").is_not_null())
+            .select("gsis_id",
+                    pl.col("season").cast(pl.Int32),
+                    pl.col("week").cast(pl.Int32),
+                    pl.col("depth_team").cast(pl.Utf8).alias("depth_team"),
+                    pl.col("depth_position").cast(pl.Utf8).alias("dc_depth_position"))
+        )
+        parts.append(old)
+
+    # --- new daily-snapshot schema ----------------------------------------
+    if {"dt", "pos_rank"} <= cols:
+        # Restrict to the OFFENSIVE skill slot: a player also appears on the
+        # depth chart under special-teams / secondary roles (KR, PR, LCB, ...)
+        # with their own pos_rank, which must not be mistaken for offensive depth.
+        new = depth_charts.filter(
+            pl.col("gsis_id").is_not_null()
+            & pl.col("pos_rank").is_not_null()
+            & pl.col("dt").is_not_null()
+            & pl.col("pos_abb").is_in(POSITIONS)
+        )
+        if new.height:
+            new = new.with_columns(
+                pl.col("dt").str.to_datetime(time_zone="UTC").alias("_snap_ts")
+            )
+            snap_ts = new.select("team", "_snap_ts").unique().sort("_snap_ts")
+            # for each team-game, the latest snapshot at/just before kickoff
+            chosen = (
+                _kickoffs(schedules)
+                .join_asof(snap_ts, left_on="_kick", right_on="_snap_ts",
+                           by="team", strategy="backward")
+                .filter(pl.col("_snap_ts").is_not_null())
+            )
+            new_weekly = (
+                chosen
+                .join(new.select("team", "_snap_ts", "gsis_id", "pos_rank", "pos_abb"),
+                      on=["team", "_snap_ts"], how="inner")
+                # a player can hold >1 skill slot (e.g. RB + WR) in one snapshot;
+                # keep their top (minimum) rank for a deterministic depth value.
+                .sort("pos_rank")
+                .unique(subset=["gsis_id", "season", "week"], keep="first", maintain_order=True)
+                .select("gsis_id", "season", "week",
+                        pl.col("pos_rank").cast(pl.Utf8).alias("depth_team"),
+                        pl.col("pos_abb").cast(pl.Utf8).alias("dc_depth_position"))
+            )
+            parts.append(new_weekly)
+
+    if not parts:
+        return pl.DataFrame(schema={"gsis_id": pl.Utf8, "season": pl.Int32,
+                                    "week": pl.Int32, "depth_team": pl.Utf8,
+                                    "dc_depth_position": pl.Utf8})
+    return pl.concat(parts, how="vertical").unique(subset=["gsis_id", "season", "week"])
+
+
+def join_depth_charts(df: pl.DataFrame, depth_charts: pl.DataFrame,
+                      schedules: pl.DataFrame) -> pl.DataFrame:
+    """Add depth chart rank (schema-drift tolerant; see `_depth_to_weekly`)."""
+    dc = _depth_to_weekly(depth_charts, schedules)
     return df.join(
         dc,
         left_on=["player_id", "season", "week"],
@@ -336,8 +451,14 @@ def join_ff_opportunity(df: pl.DataFrame, ff_opp: pl.DataFrame) -> pl.DataFrame:
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
 
-    # Download everything
-    datasets = download_all()
+    # Download everything (or reuse cached raw frames for offline regeneration).
+    use_cache = bool(os.environ.get("PREPARE_USE_CACHE"))
+    if use_cache:
+        print("PREPARE_USE_CACHE set -> loading raw frames from data/raw/ "
+              "(no download)")
+        datasets = load_cached_raw()
+    else:
+        datasets = download_all()
 
     # Build ID bridge
     id_map = build_id_map(datasets["rosters_weekly"])
@@ -379,7 +500,7 @@ def main():
     df = join_rosters(df, datasets["rosters_weekly"])
     print(f"  + rosters: {df.shape[1]} cols")
 
-    df = join_depth_charts(df, datasets["depth_charts"])
+    df = join_depth_charts(df, datasets["depth_charts"], datasets["schedules"])
     print(f"  + depth_charts: {df.shape[1]} cols")
 
     df = join_nextgen(df, datasets["nextgen_passing"],
@@ -413,11 +534,13 @@ def main():
     val.write_parquet(os.path.join(DATA_DIR, "val.parquet"))
     test.write_parquet(os.path.join(DATA_DIR, "test.parquet"))
 
-    # Save raw datasets for reference
-    raw_dir = os.path.join(DATA_DIR, "raw")
-    os.makedirs(raw_dir, exist_ok=True)
-    for name, dset in datasets.items():
-        dset.write_parquet(os.path.join(raw_dir, f"{name}.parquet"))
+    # Save raw datasets for reference (skip when reusing the cache — they are
+    # already on disk and identical).
+    if not use_cache:
+        raw_dir = os.path.join(DATA_DIR, "raw")
+        os.makedirs(raw_dir, exist_ok=True)
+        for name, dset in datasets.items():
+            dset.write_parquet(os.path.join(raw_dir, f"{name}.parquet"))
 
     print(f"\nDone. Data saved to {DATA_DIR}/")
 

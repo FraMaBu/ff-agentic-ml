@@ -88,14 +88,17 @@ def _sched_team_view(schedules: pl.DataFrame) -> pl.DataFrame:
     """One row PER TEAM per game: team, opponent, is_home, vegas, venue."""
     s = schedules.select("game_id", "season", "week", "home_team", "away_team",
                          "spread_line", "total_line", "roof", "surface")
+    # `spread_line` is the HOME team's expected margin (positive => home
+    # favored). Sign it per team so each row carries the team's OWN expected
+    # margin: home keeps it, away negates it. (Matches prepare.py::join_schedules.)
     home = s.select("game_id", "season", "week",
                     pl.col("home_team").alias("team"), pl.col("away_team").alias("opponent_team"),
                     pl.lit(1, dtype=pl.Int8).alias("is_home"),
-                    "spread_line", "total_line", "roof", "surface")
+                    pl.col("spread_line"), "total_line", "roof", "surface")
     away = s.select("game_id", "season", "week",
                     pl.col("away_team").alias("team"), pl.col("home_team").alias("opponent_team"),
                     pl.lit(0, dtype=pl.Int8).alias("is_home"),
-                    "spread_line", "total_line", "roof", "surface")
+                    (-pl.col("spread_line")).alias("spread_line"), "total_line", "roof", "surface")
     return pl.concat([home, away])
 
 
@@ -105,11 +108,70 @@ def _roster_view(rosters: pl.DataFrame) -> pl.DataFrame:
             .unique(subset=["gsis_id", "season", "week"]))
 
 
-def _depth_view(depth_charts: pl.DataFrame) -> pl.DataFrame:
-    return (depth_charts.filter(pl.col("gsis_id").is_not_null())
-            .select("gsis_id", "season", "week", "depth_team",
-                    pl.col("depth_position").alias("dc_depth_position"))
-            .unique(subset=["gsis_id", "season", "week"]))
+def _kickoffs(schedules: pl.DataFrame) -> pl.DataFrame:
+    """One row PER TEAM per game with a UTC kickoff timestamp."""
+    g = (schedules.filter(pl.col("gameday").is_not_null())
+         .with_columns(
+            (pl.col("gameday") + " " + pl.col("gametime").fill_null("13:00"))
+            .str.to_datetime("%Y-%m-%d %H:%M", time_zone="America/New_York", strict=False)
+            .dt.convert_time_zone("UTC").alias("_kick"))
+         .filter(pl.col("_kick").is_not_null()))
+    home = g.select(pl.col("home_team").alias("team"),
+                    pl.col("season").cast(pl.Int32), pl.col("week").cast(pl.Int32), "_kick")
+    away = g.select(pl.col("away_team").alias("team"),
+                    pl.col("season").cast(pl.Int32), pl.col("week").cast(pl.Int32), "_kick")
+    return pl.concat([home, away]).sort("_kick")
+
+
+def _depth_view(depth_charts: pl.DataFrame, schedules: pl.DataFrame) -> pl.DataFrame:
+    """Depth charts -> one row per (gsis_id, season, week) with a numeric depth
+    rank, tolerant of BOTH nflverse schemas (frozen copy of
+    prepare.py::_depth_to_weekly):
+      * old weekly schema (<=2024): season/week + `depth_team` (1/2/3).
+      * new daily-snapshot schema (2025+): `dt`/`pos_rank`, no season/week ->
+        assign each snapshot to the (season, week) whose kickoff it most
+        recently precedes (per team, as-of backward); `pos_rank` is the rank.
+    """
+    cols = set(depth_charts.columns)
+    parts = []
+
+    if "depth_team" in cols:
+        parts.append(
+            depth_charts
+            .filter(pl.col("gsis_id").is_not_null() & pl.col("depth_team").is_not_null())
+            .select("gsis_id", pl.col("season").cast(pl.Int32), pl.col("week").cast(pl.Int32),
+                    pl.col("depth_team").cast(pl.Utf8).alias("depth_team"),
+                    pl.col("depth_position").cast(pl.Utf8).alias("dc_depth_position")))
+
+    if {"dt", "pos_rank"} <= cols:
+        # offensive skill slot only — a player also appears under special-teams /
+        # secondary roles (KR, PR, LCB, ...) with their own pos_rank.
+        new = depth_charts.filter(pl.col("gsis_id").is_not_null()
+                                  & pl.col("pos_rank").is_not_null()
+                                  & pl.col("dt").is_not_null()
+                                  & pl.col("pos_abb").is_in(SKILL))
+        if new.height:
+            new = new.with_columns(pl.col("dt").str.to_datetime(time_zone="UTC").alias("_snap_ts"))
+            snap_ts = new.select("team", "_snap_ts").unique().sort("_snap_ts")
+            chosen = (_kickoffs(schedules)
+                      .join_asof(snap_ts, left_on="_kick", right_on="_snap_ts",
+                                 by="team", strategy="backward")
+                      .filter(pl.col("_snap_ts").is_not_null()))
+            parts.append(
+                chosen.join(new.select("team", "_snap_ts", "gsis_id", "pos_rank", "pos_abb"),
+                            on=["team", "_snap_ts"], how="inner")
+                # a player can hold >1 skill slot (e.g. RB + WR); keep the top rank
+                .sort("pos_rank")
+                .unique(subset=["gsis_id", "season", "week"], keep="first", maintain_order=True)
+                .select("gsis_id", "season", "week",
+                        pl.col("pos_rank").cast(pl.Utf8).alias("depth_team"),
+                        pl.col("pos_abb").cast(pl.Utf8).alias("dc_depth_position")))
+
+    if not parts:
+        return pl.DataFrame(schema={"gsis_id": pl.Utf8, "season": pl.Int32,
+                                    "week": pl.Int32, "depth_team": pl.Utf8,
+                                    "dc_depth_position": pl.Utf8})
+    return pl.concat(parts, how="vertical").unique(subset=["gsis_id", "season", "week"])
 
 
 def _inj_view(injuries: pl.DataFrame) -> pl.DataFrame:
@@ -147,9 +209,12 @@ def build_master(raw: dict) -> pl.DataFrame:
     base = base.drop([c for c in ("fantasy_points", "fantasy_points_ppr") if c in base.columns])
     base = base.rename({"fantasy_points_half_ppr": "fantasy_points"})
 
+    # Join the per-team schedule view on (game_id, TEAM) so each player gets
+    # their own team's is_home / signed spread. Joining on game_id alone would
+    # match both the home and away variants and mislabel ~half the rows.
     sched = _sched_team_view(raw["schedules"]).select(
-        "game_id", "is_home", "spread_line", "total_line", "roof", "surface")
-    base = base.join(sched, on="game_id", how="left")
+        "game_id", "team", "is_home", "spread_line", "total_line", "roof", "surface")
+    base = base.join(sched, on=["game_id", "team"], how="left")
     base = base.join(_roster_view(raw["rosters_weekly"]),
                      left_on=["player_id", "season", "week"],
                      right_on=["gsis_id", "season", "week"], how="left")
@@ -158,7 +223,7 @@ def build_master(raw: dict) -> pl.DataFrame:
                          left_on=["player_id", "season", "week"],
                          right_on=["gsis_id", "season", "week"], how="left")
     if _present(raw, "depth_charts"):
-        base = base.join(_depth_view(raw["depth_charts"]),
+        base = base.join(_depth_view(raw["depth_charts"], raw["schedules"]),
                          left_on=["player_id", "season", "week"],
                          right_on=["gsis_id", "season", "week"], how="left")
     if _present(raw, "ff_opportunity"):
@@ -237,7 +302,8 @@ def build_upcoming(history: pl.DataFrame, raw: dict, as_of: dict) -> pl.DataFram
 
     # week-W depth chart + injuries (pre-game, may be partially posted)
     if _present(raw, "depth_charts"):
-        up = up.join(_depth_view(raw["depth_charts"]).filter((pl.col("season") == S) & (pl.col("week") == W))
+        up = up.join(_depth_view(raw["depth_charts"], raw["schedules"])
+                     .filter((pl.col("season") == S) & (pl.col("week") == W))
                      .select(pl.col("gsis_id").alias("player_id"), "depth_team", "dc_depth_position"),
                      on="player_id", how="left")
     if _present(raw, "injuries"):

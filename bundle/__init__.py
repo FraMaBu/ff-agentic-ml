@@ -10,7 +10,7 @@ Public contract:
     predict(raw_frames: dict[str, pl.DataFrame], as_of: {season, week}) -> pl.DataFrame
     METADATA: dict
 
-The fitted model is a single L1 LightGBM (val MAE 4.20 / held-out-2025 4.15).
+The fitted model is a single L1 LightGBM (val MAE 4.20 / held-out-2025 4.13).
 """
 
 import os

@@ -19,7 +19,7 @@ bundle/
 ## The model
 
 A **single L1-loss LightGBM** (66 lagged, leakage-safe features). Validation
-MAE 4.20 (2024); held-out test MAE 4.15 (2025) — 13% better than a 3-game
+MAE 4.20 (2024); held-out test MAE 4.13 (2025) — 13% better than a 3-game
 rolling-average baseline.
 
 ## Contract

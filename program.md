@@ -10,7 +10,7 @@ The initial benchmark is a 3-game rolling average of fantasy points — the firs
 
 **Available modeling libraries:** LightGBM, CatBoost, XGBoost, scikit-learn, statsmodels, PyMC, scipy, PyTorch, NGBoost
 
-**Available data:** ~184 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, Next Gen Stats (passing/receiving/rushing), PFR advanced stats, team-level stats, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details. See Common Pitfalls section for data handling guidelines.
+**Available data:** ~138 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details. See Common Pitfalls section for data handling guidelines.
 
 ## Setup
 
@@ -79,7 +79,7 @@ If performance is plateauing, THINK HARD:
 
 ## Data
 
-The train and val DataFrames are wide master tables (~184 columns) with all features pre-joined. Key column groups:
+The train and val DataFrames are wide master tables (~138 columns) with all features pre-joined. Key column groups:
 
 - **Player stats:** passing_yards, rushing_yards, receptions, targets, etc.
 - **Snap counts:** offense_pct, offense_snaps
@@ -87,11 +87,6 @@ The train and val DataFrames are wide master tables (~184 columns) with all feat
 - **Injuries:** inj_report_status, inj_practice_status, inj_report_primary
 - **Roster:** height, weight, years_exp
 - **Depth charts:** dc_depth_position, depth_team
-- **Next Gen Stats (passing):** ng_time_to_throw, ng_aggressiveness, ng_passer_rating, etc.
-- **Next Gen Stats (receiving):** ng_cushion, ng_separation, ng_catch_pct, ng_yac, etc.
-- **Next Gen Stats (rushing):** ng_rush_efficiency, ng_time_to_los, ng_rush_yards_over_expected, etc.
-- **PFR advanced:** pfr_passing_drops, pfr_bad_throws, pfr_times_pressured, pfr_rush_broken_tackles, pfr_rec_drops, etc.
-- **Team stats:** tm_passing_yards, tm_rushing_epa, opp_passing_yards, opp_rushing_epa, etc.
 - **Fantasy opportunity:** ffo_total_fp_exp, ffo_total_fp_diff, ffo_total_yards_exp, etc.
 
 Target column: `fantasy_points`
@@ -101,6 +96,6 @@ Position: `position` (QB, RB, WR, TE)
 
 ## Common Pitfalls
 
-- **Data leakage:** Never use current-week or future-week actuals as features. All features must be computable before the game starts. In particular, the team-level columns (`tm_passing_yards`, `opp_rushing_epa`, etc.) are **current-game actuals**, not pre-game aggregates. Using them raw inflates results by ~0.5 MAE. Instead, compute per-team lagged rolling averages grouped by `team` (not `player_id`) and join back.
+- **Data leakage:** Never use current-week or future-week actuals as features. All features must be computable before the game starts. In particular, the per-game stat columns (`passing_yards`, `rushing_yards`, `receptions`, `*_epa`, etc.) are **current-game actuals** — using them raw leaks the target. Shift and roll them over *past* games only (grouped by `player_id`); for opponent-strength context, compute per-team lagged rolling averages grouped by `opponent_team` and join back.
 - **Row ordering after lag computation:** When combining train+val to compute rolling/lag features, sorting by `(player_id, season, week)` changes row order. If you then filter val rows back, the predictions will be in sorted order, not the original `val_df` order — silently corrupting MAE. Always tag rows with a `_orig_idx` (via `with_row_index`) before combining and restore order with `.sort("_orig_idx")` after filtering.
 - **Ignoring failures:** When an experiment is discarded, understand why before trying the next thing. Check `results.tsv` regurlarly for patterns.

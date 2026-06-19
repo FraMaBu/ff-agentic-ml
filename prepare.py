@@ -14,25 +14,20 @@ DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
 
 def download_all():
-    """Download all datasets and return as dict of DataFrames."""
+    """Download the model's datasets and return as dict of DataFrames."""
     print("Downloading datasets...")
 
     datasets = {}
 
+    # Only the sources the model consumes. pbp / team_stats / nextgen_* / pfr_*
+    # were dropped as noise during feature selection (the bundle never fetches
+    # them), so they are no longer downloaded or joined here either.
     loaders = {
         "player_stats": lambda: nfl.load_player_stats(seasons=SEASONS),
         "schedules": lambda: nfl.load_schedules(seasons=SEASONS),
         "rosters_weekly": lambda: nfl.load_rosters_weekly(seasons=SEASONS),
         "injuries": lambda: nfl.load_injuries(seasons=SEASONS),
-        "pbp": lambda: nfl.load_pbp(seasons=SEASONS),
         "snap_counts": lambda: nfl.load_snap_counts(seasons=SEASONS),
-        "nextgen_passing": lambda: nfl.load_nextgen_stats(seasons=SEASONS, stat_type="passing"),
-        "nextgen_receiving": lambda: nfl.load_nextgen_stats(seasons=SEASONS, stat_type="receiving"),
-        "nextgen_rushing": lambda: nfl.load_nextgen_stats(seasons=SEASONS, stat_type="rushing"),
-        "pfr_pass": lambda: nfl.load_pfr_advstats(seasons=SEASONS, stat_type="pass"),
-        "pfr_rush": lambda: nfl.load_pfr_advstats(seasons=SEASONS, stat_type="rush"),
-        "pfr_rec": lambda: nfl.load_pfr_advstats(seasons=SEASONS, stat_type="rec"),
-        "team_stats": lambda: nfl.load_team_stats(seasons=SEASONS),
         "ff_opportunity": lambda: nfl.load_ff_opportunity(seasons=SEASONS),
     }
 
@@ -57,12 +52,12 @@ def load_cached_raw() -> dict:
     (set env var PREPARE_USE_CACHE=1) — e.g. re-running the joins after a
     pipeline fix without re-downloading every source."""
     raw_dir = os.path.join(DATA_DIR, "raw")
+    sources = ["depth_charts", "player_stats", "schedules", "rosters_weekly",
+               "injuries", "snap_counts", "ff_opportunity"]
     datasets = {}
-    for fn in sorted(os.listdir(raw_dir)):
-        if fn.endswith(".parquet"):
-            name = fn[: -len(".parquet")]
-            datasets[name] = pl.read_parquet(os.path.join(raw_dir, fn))
-            print(f"  (cached) {name}: {datasets[name].shape[0]} rows")
+    for name in sources:
+        datasets[name] = pl.read_parquet(os.path.join(raw_dir, f"{name}.parquet"))
+        print(f"  (cached) {name}: {datasets[name].shape[0]} rows")
     return datasets
 
 
@@ -290,147 +285,6 @@ def join_depth_charts(df: pl.DataFrame, depth_charts: pl.DataFrame,
     )
 
 
-def join_nextgen(df: pl.DataFrame, ng_pass: pl.DataFrame,
-                 ng_rec: pl.DataFrame, ng_rush: pl.DataFrame) -> pl.DataFrame:
-    """Add Next Gen Stats (position-specific, so many will be null)."""
-    # Passing
-    ngp = ng_pass.select(
-        "player_gsis_id", "season", "week",
-        pl.col("avg_time_to_throw").alias("ng_time_to_throw"),
-        pl.col("avg_completed_air_yards").alias("ng_completed_air_yards"),
-        pl.col("avg_intended_air_yards").alias("ng_intended_air_yards"),
-        pl.col("aggressiveness").alias("ng_aggressiveness"),
-        pl.col("avg_air_yards_to_sticks").alias("ng_air_yards_to_sticks"),
-        pl.col("completion_percentage").alias("ng_completion_pct"),
-        pl.col("passer_rating").alias("ng_passer_rating"),
-    )
-    df = df.join(ngp, left_on=["player_id", "season", "week"],
-                 right_on=["player_gsis_id", "season", "week"], how="left")
-
-    # Receiving
-    ngr = ng_rec.select(
-        "player_gsis_id", "season", "week",
-        pl.col("avg_cushion").alias("ng_cushion"),
-        pl.col("avg_separation").alias("ng_separation"),
-        pl.col("catch_percentage").alias("ng_catch_pct"),
-        pl.col("avg_yac").alias("ng_yac"),
-        pl.col("avg_expected_yac").alias("ng_expected_yac"),
-        pl.col("avg_yac_above_expectation").alias("ng_yac_above_exp"),
-    )
-    df = df.join(ngr, left_on=["player_id", "season", "week"],
-                 right_on=["player_gsis_id", "season", "week"], how="left")
-
-    # Rushing
-    ngru = ng_rush.select(
-        "player_gsis_id", "season", "week",
-        pl.col("efficiency").alias("ng_rush_efficiency"),
-        pl.col("avg_time_to_los").alias("ng_time_to_los"),
-        pl.col("expected_rush_yards").alias("ng_expected_rush_yards"),
-        pl.col("rush_yards_over_expected").alias("ng_rush_yards_over_expected"),
-    )
-    df = df.join(ngru, left_on=["player_id", "season", "week"],
-                 right_on=["player_gsis_id", "season", "week"], how="left")
-
-    return df
-
-
-def join_pfr(df: pl.DataFrame, pfr_pass: pl.DataFrame,
-             pfr_rush: pl.DataFrame, pfr_rec: pl.DataFrame,
-             id_map: pl.DataFrame) -> pl.DataFrame:
-    """Add PFR advanced stats (uses pfr_player_id, needs ID bridge)."""
-    # Build gsis_id lookup for pfr data
-    bridge = id_map.rename({"pfr_id": "pfr_player_id", "gsis_id": "pfr_gsis_id"})
-
-    # Passing
-    pp = (
-        pfr_pass
-        .join(bridge, on="pfr_player_id", how="inner")
-        .select(
-            "pfr_gsis_id", "season", "week",
-            pl.col("passing_drops").alias("pfr_passing_drops"),
-            pl.col("passing_bad_throws").alias("pfr_bad_throws"),
-            pl.col("times_blitzed").alias("pfr_times_blitzed"),
-            pl.col("times_hurried").alias("pfr_times_hurried"),
-            pl.col("times_pressured").alias("pfr_times_pressured"),
-        )
-        .unique(subset=["pfr_gsis_id", "season", "week"])
-    )
-    df = df.join(pp, left_on=["player_id", "season", "week"],
-                 right_on=["pfr_gsis_id", "season", "week"], how="left")
-
-    # Rushing
-    pr = (
-        pfr_rush
-        .join(bridge, on="pfr_player_id", how="inner")
-        .select(
-            "pfr_gsis_id", "season", "week",
-            pl.col("rushing_yards_before_contact").alias("pfr_rush_yds_before_contact"),
-            pl.col("rushing_yards_before_contact_avg").alias("pfr_rush_ybc_avg"),
-            pl.col("rushing_yards_after_contact").alias("pfr_rush_yds_after_contact"),
-            pl.col("rushing_yards_after_contact_avg").alias("pfr_rush_yac_avg"),
-            pl.col("rushing_broken_tackles").alias("pfr_rush_broken_tackles"),
-        )
-        .unique(subset=["pfr_gsis_id", "season", "week"])
-    )
-    df = df.join(pr, left_on=["player_id", "season", "week"],
-                 right_on=["pfr_gsis_id", "season", "week"], how="left")
-
-    # Receiving
-    pc = (
-        pfr_rec
-        .join(bridge, on="pfr_player_id", how="inner")
-        .select(
-            "pfr_gsis_id", "season", "week",
-            pl.col("receiving_broken_tackles").alias("pfr_rec_broken_tackles"),
-            pl.col("receiving_drop").alias("pfr_rec_drops"),
-            pl.col("receiving_rat").alias("pfr_rec_rating"),
-        )
-        .unique(subset=["pfr_gsis_id", "season", "week"])
-    )
-    df = df.join(pc, left_on=["player_id", "season", "week"],
-                 right_on=["pfr_gsis_id", "season", "week"], how="left")
-
-    return df
-
-
-def join_team_stats(df: pl.DataFrame, team_stats: pl.DataFrame) -> pl.DataFrame:
-    """Add team-level offensive stats and opponent defensive context."""
-    # Own team stats (prefixed with tm_)
-    own = team_stats.select(
-        "season", "week", "team",
-        pl.col("completions").alias("tm_completions"),
-        pl.col("attempts").alias("tm_attempts"),
-        pl.col("passing_yards").alias("tm_passing_yards"),
-        pl.col("passing_tds").alias("tm_passing_tds"),
-        pl.col("rushing_yards").alias("tm_rushing_yards"),
-        pl.col("rushing_tds").alias("tm_rushing_tds"),
-        pl.col("passing_epa").alias("tm_passing_epa"),
-        pl.col("rushing_epa").alias("tm_rushing_epa"),
-    )
-    df = df.join(own, on=["season", "week", "team"], how="left")
-
-    # Opponent team stats (prefixed with opp_)
-    opp = team_stats.select(
-        "season", "week", "team",
-        pl.col("completions").alias("opp_completions"),
-        pl.col("attempts").alias("opp_attempts"),
-        pl.col("passing_yards").alias("opp_passing_yards"),
-        pl.col("passing_tds").alias("opp_passing_tds"),
-        pl.col("rushing_yards").alias("opp_rushing_yards"),
-        pl.col("rushing_tds").alias("opp_rushing_tds"),
-        pl.col("passing_epa").alias("opp_passing_epa"),
-        pl.col("rushing_epa").alias("opp_rushing_epa"),
-    )
-    df = df.join(
-        opp,
-        left_on=["season", "week", "opponent_team"],
-        right_on=["season", "week", "team"],
-        how="left",
-    )
-
-    return df
-
-
 def join_ff_opportunity(df: pl.DataFrame, ff_opp: pl.DataFrame) -> pl.DataFrame:
     """Add fantasy opportunity expected stats."""
     # ff_opportunity has season as string, cast if needed
@@ -502,17 +356,6 @@ def main():
 
     df = join_depth_charts(df, datasets["depth_charts"], datasets["schedules"])
     print(f"  + depth_charts: {df.shape[1]} cols")
-
-    df = join_nextgen(df, datasets["nextgen_passing"],
-                      datasets["nextgen_receiving"], datasets["nextgen_rushing"])
-    print(f"  + nextgen stats: {df.shape[1]} cols")
-
-    df = join_pfr(df, datasets["pfr_pass"], datasets["pfr_rush"],
-                  datasets["pfr_rec"], id_map)
-    print(f"  + pfr stats: {df.shape[1]} cols")
-
-    df = join_team_stats(df, datasets["team_stats"])
-    print(f"  + team stats: {df.shape[1]} cols")
 
     df = join_ff_opportunity(df, datasets["ff_opportunity"])
     print(f"  + ff opportunity: {df.shape[1]} cols")

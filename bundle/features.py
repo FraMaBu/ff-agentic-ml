@@ -100,7 +100,11 @@ def build_features(combined: pl.DataFrame) -> pl.DataFrame:
     return combined
 
 
-def feature_names() -> list[str]:
+def all_candidate_features() -> list[str]:
+    """Every feature build_features() computes — the full research candidate set.
+    The production model trains on the Pareto subset in SELECTED_FEATURES; to
+    widen the model (or train the full set in a research run) source names from
+    here instead."""
     return (
         [f"r{w}_{c}" for w in WINDOWS for c in ROLL_COLS]
         + [f"car_{c}" for c in CAREER_COLS]
@@ -112,3 +116,25 @@ def feature_names() -> list[str]:
         + ["games_szn"]
         + ["def_szn", "def_prev"]
     )
+
+
+# Production feature set (Pareto-trimmed): the 25 highest-gain features, ~85% of
+# total model gain. A multi-seed ablation showed this costs ~+0.014 held-out MAE
+# vs the full 66 for 60% fewer features. build_features() still computes the FULL
+# candidate set (all_candidate_features), so widening the model — or doing
+# broader feature research — is just a matter of editing this list. Every entry
+# must be a name produced by build_features().
+SELECTED_FEATURES = [
+    "r8_ffo_total_fp_exp", "r8_ffo_total_yards_exp", "r3_ffo_total_yards_exp",
+    "r8_fantasy_points", "car_fantasy_points", "szn_ffo_total_fp_exp",
+    "r3_ffo_total_fp_exp", "szn_fantasy_points", "depth_team_n", "r3_offense_pct",
+    "def_prev", "def_szn", "szn_offense_pct", "r3_fantasy_points",
+    "r3_offense_snaps", "total_line", "r8_rushing_epa", "prev_ffo_total_fp_exp",
+    "spread_line", "r8_receiving_epa", "r3_rushing_epa", "szn2_offense_snaps",
+    "r8_air_yards_share", "szn_target_share", "car_ffo_total_fp_exp",
+]
+
+
+def feature_names() -> list[str]:
+    """The model's feature columns — the Pareto-trimmed production subset."""
+    return list(SELECTED_FEATURES)

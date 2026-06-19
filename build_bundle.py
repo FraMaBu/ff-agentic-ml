@@ -72,7 +72,7 @@ def main():
         json.dump(config, f, indent=2)
 
     metadata = dict(
-        version="1.2.0",
+        version="1.1.0",
         contract_version=1,
         model_type="lightgbm_l1",
         trained_through={"season": max_season, "week": max_week},

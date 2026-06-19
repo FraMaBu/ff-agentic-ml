@@ -18,9 +18,9 @@ bundle/
 
 ## The model
 
-A **single L1-loss LightGBM** (25 lagged, leakage-safe features — a Pareto subset
-of the full candidate set). Validation MAE 4.22 (2024); held-out test MAE 4.14
-(2025) — 13% better than a 3-game rolling-average baseline.
+A **single L1-loss LightGBM** (66 lagged, leakage-safe features). Validation
+MAE 4.20 (2024); held-out test MAE 4.13 (2025) — 13% better than a 3-game
+rolling-average baseline.
 
 ## Contract
 

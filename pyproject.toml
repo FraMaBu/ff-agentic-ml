@@ -1,0 +1,21 @@
+[project]
+name = "ff-agentic-ml"
+version = "1.0.0"
+description = "Agentic autoresearch loop for predicting weekly fantasy points (half PPR) for NFL skill positions"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = [
+    "nflreadpy>=0.1.5",
+    "polars>=1.39.0",
+    "scikit-learn>=1.5.0",
+    "xgboost>=2.1.0",
+    "lightgbm>=4.5.0",
+    "numpy>=1.26.0",
+    "pandas>=2.0.0",
+    "pyarrow>=14.0.0",
+    "catboost>=1.2.0",
+    "statsmodels>=0.14.0",
+    "torch>=2.0.0",
+    "ngboost>=0.5.0",
+]

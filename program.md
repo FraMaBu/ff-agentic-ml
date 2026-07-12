@@ -8,7 +8,7 @@ Minimize MAE on half-PPR fantasy point predictions for offensive skill positions
 
 The initial benchmark is a 3-game rolling average of fantasy points — the first experiment establishes this baseline. After that, the goal is to beat the current best MAE in `results.tsv`. You have full creative freedom in how you approach improvements.
 
-**Available modeling libraries:** LightGBM, CatBoost, XGBoost, scikit-learn, statsmodels, PyMC, scipy, PyTorch, NGBoost
+**Available modeling libraries:** LightGBM, CatBoost, XGBoost, scikit-learn, statsmodels, scipy, PyTorch, NGBoost
 
 **Available data:** ~138 columns covering player stats, snap counts, game context (vegas lines, home/away, surface), injuries, roster info, depth charts, and fantasy opportunity metrics. Target: `fantasy_points`. See the Data section for full details. See Common Pitfalls section for data handling guidelines.
 
@@ -22,8 +22,8 @@ To set up a new experiment session run:
    - `program.md` — this file, your instructions. Do not modify
    - `eval.py` — fixed evaluation harness. Do not modify.
    - `train.py` — the file you modify.
-4. **Verify data exists:** Check that `data/train.parquet` and `data/val.parquet` exist. If not, tell the human to run `python prepare.py`.
-5. **Understand current status:** if `results.tsv` exists, read it. Check `docs/` for status reports from previous sessions (created by the `/check-status` skill) to learn about previous insights.
+4. **Verify data exists:** Check that `data/train.parquet` and `data/val.parquet` exist. If not, tell the human to run `uv run prepare.py`.
+5. **Understand current status:** if `results.tsv` exists, read it to learn which approaches have and haven't worked in previous sessions.
 6. **Confirm and go.**
 
 Once you get confirmation, kick off the experimentation.
@@ -31,9 +31,9 @@ Once you get confirmation, kick off the experimentation.
 ## Rules
 
 1. **You may only modify `train.py`.** Everything else is locked: `program.md` (this file), `eval.py`, `prepare.py`, `data/`. Do not touch them.
-2. **Run every experiment with `python eval.py`.** It loads the data, calls your `train_and_predict`, computes MAE, and logs the result. You never compute MAE yourself.
+2. **Run every experiment with `uv run eval.py`.** It loads the data, calls your `train_and_predict`, computes MAE, and logs the result. You never compute MAE yourself.
 3. **Each experiment has a 5-minute time budget.** If `train_and_predict` exceeds 300 seconds, it is killed and logged as a discard.
-4. **Do not install new packages or add dependencies.** Use only what's available in the virtual environment.
+4. **Do not install new packages or add dependencies.** Use only what's declared in `pyproject.toml`.
 5. **`results.tsv` is append-only.** Never delete, overwrite, or edit existing rows. Only new results may be appended.
 
 ## The Experiment Loop
@@ -42,7 +42,7 @@ LOOP FOREVER:
 1. Review the current state: `results.tsv`, the current `train.py`, and what has/hasn't worked.
 2. Modify `train.py` with an experimental idea.
 3. `git commit` the change with a descriptive message.
-4. Run `python eval.py > run.log 2>&1` (redirect output — do NOT flood your context).
+4. Run `uv run eval.py > run.log 2>&1` (redirect output — do NOT flood your context).
 5. Check the exit code: `echo $?` — 0 = keep, 1 = discard.
 6. Read the result: `tail -5 run.log`.
 7. Log interpretation:

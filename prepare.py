@@ -13,7 +13,7 @@ MIN_SNAP_SHARE = 0.10
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
 
-def download_all():
+def download_all(seasons=SEASONS):
     """Download the model's datasets and return as dict of DataFrames."""
     print("Downloading datasets...")
 
@@ -23,17 +23,17 @@ def download_all():
     # were dropped as noise during feature selection (the bundle never fetches
     # them), so they are no longer downloaded or joined here either.
     loaders = {
-        "player_stats": lambda: nfl.load_player_stats(seasons=SEASONS),
-        "schedules": lambda: nfl.load_schedules(seasons=SEASONS),
-        "rosters_weekly": lambda: nfl.load_rosters_weekly(seasons=SEASONS),
-        "injuries": lambda: nfl.load_injuries(seasons=SEASONS),
-        "snap_counts": lambda: nfl.load_snap_counts(seasons=SEASONS),
-        "ff_opportunity": lambda: nfl.load_ff_opportunity(seasons=SEASONS),
+        "player_stats": lambda: nfl.load_player_stats(seasons=seasons),
+        "schedules": lambda: nfl.load_schedules(seasons=seasons),
+        "rosters_weekly": lambda: nfl.load_rosters_weekly(seasons=seasons),
+        "injuries": lambda: nfl.load_injuries(seasons=seasons),
+        "snap_counts": lambda: nfl.load_snap_counts(seasons=seasons),
+        "ff_opportunity": lambda: nfl.load_ff_opportunity(seasons=seasons),
     }
 
     # depth_charts errors on multi-season list, load per-season
     dfs = []
-    for s in SEASONS:
+    for s in seasons:
         dfs.append(nfl.load_depth_charts(seasons=s))
     datasets["depth_charts"] = pl.concat(dfs, how="diagonal")
     print(f"  depth_charts: {datasets['depth_charts'].shape[0]} rows")
@@ -302,18 +302,10 @@ def join_ff_opportunity(df: pl.DataFrame, ff_opp: pl.DataFrame) -> pl.DataFrame:
     return df.join(ffo, on=["player_id", "season", "week"], how="left")
 
 
-def main():
-    os.makedirs(DATA_DIR, exist_ok=True)
-
-    # Download everything (or reuse cached raw frames for offline regeneration).
-    use_cache = bool(os.environ.get("PREPARE_USE_CACHE"))
-    if use_cache:
-        print("PREPARE_USE_CACHE set -> loading raw frames from data/raw/ "
-              "(no download)")
-        datasets = load_cached_raw()
-    else:
-        datasets = download_all()
-
+def build_master(datasets: dict) -> pl.DataFrame:
+    """Raw source frames -> master player-week table (one row per eligible
+    player-week, all features joined). Shared by the split-writing main() and
+    predict.py, so serve-time history is identical to training data."""
     # Build ID bridge
     id_map = build_id_map(datasets["rosters_weekly"])
     print(f"\nID map: {id_map.shape[0]} unique pfr->gsis mappings")
@@ -364,6 +356,22 @@ def main():
     df = df.unique(subset=["player_id", "season", "week"])
 
     print(f"\nMaster table: {df.shape[0]} rows, {df.shape[1]} cols")
+    return df
+
+
+def main():
+    os.makedirs(DATA_DIR, exist_ok=True)
+
+    # Download everything (or reuse cached raw frames for offline regeneration).
+    use_cache = bool(os.environ.get("PREPARE_USE_CACHE"))
+    if use_cache:
+        print("PREPARE_USE_CACHE set -> loading raw frames from data/raw/ "
+              "(no download)")
+        datasets = load_cached_raw()
+    else:
+        datasets = download_all()
+
+    df = build_master(datasets)
 
     # Split by season
     train = df.filter(pl.col("season").is_in([2021, 2022, 2023]))

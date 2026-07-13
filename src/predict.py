@@ -15,9 +15,9 @@ built with prepare.build_master(), the exact code path that produces the
 training splits, so serve-time data matches training data by construction.
 
 Usage:
-    uv run predict.py                          # auto-detect the upcoming week
-    uv run predict.py --season 2025 --week 15  # explicit target (backtests)
-    uv run predict.py ... --use-cache          # offline, against data/raw/
+    uv run src/predict.py                          # auto-detect the upcoming week
+    uv run src/predict.py --season 2025 --week 15  # explicit target (backtests)
+    uv run src/predict.py ... --use-cache          # offline, against data/raw/
 
 Output: data/predictions/<season>_wk<week>.csv with
     player_id, player_name, team, position, opponent, projected_points

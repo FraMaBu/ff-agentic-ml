@@ -19,10 +19,10 @@ To set up a new experiment session run:
 1. **Agree on a run tag** with the human (e.g., `mar20`). The branch `autoresearch/<tag>` must not already exist.
 2. **Create the branch:** `git checkout -b autoresearch/<tag>` from current main.
 3. **Read the in-scope files:** The repo is small. Read these for full context:
-   - `program.md` — this file, your instructions. Do not modify
-   - `eval.py` — fixed evaluation harness. Do not modify.
-   - `train.py` — the file you modify.
-4. **Verify data exists:** Check that `data/train.parquet` and `data/val.parquet` exist. If not, tell the human to run `uv run prepare.py`.
+   - `src/program.md` — this file, your instructions. Do not modify
+   - `src/eval.py` — fixed evaluation harness. Do not modify.
+   - `src/train.py` — the file you modify.
+4. **Verify data exists:** Check that `data/train.parquet` and `data/val.parquet` exist. If not, tell the human to run `uv run src/prepare.py`.
 5. **Understand current status:** if `results.tsv` exists, read it to learn which approaches have and haven't worked in previous sessions.
 6. **Confirm and go.**
 
@@ -30,8 +30,8 @@ Once you get confirmation, kick off the experimentation.
 
 ## Rules
 
-1. **You may only modify `train.py`.** Everything else is locked: `program.md` (this file), `eval.py`, `predict.py`, `prepare.py`, `data/`. Do not touch them.
-2. **Run every experiment with `uv run eval.py`.** It loads the data, calls your `train_and_predict`, computes MAE, and logs the result. You never compute MAE yourself.
+1. **You may only modify `src/train.py`.** Everything else is locked: `src/program.md` (this file), `src/eval.py`, `src/predict.py`, `src/prepare.py`, `data/`. Do not touch them.
+2. **Run every experiment with `uv run src/eval.py`.** It loads the data, calls your `train_and_predict`, computes MAE, and logs the result. You never compute MAE yourself.
 3. **Each experiment has a 5-minute time budget.** If `train_and_predict` exceeds 300 seconds, it is killed and logged as a discard.
 4. **Do not install new packages or add dependencies.** Use only what's declared in `pyproject.toml`.
 5. **`results.tsv` is append-only.** Never delete, overwrite, or edit existing rows. Only new results may be appended.
@@ -39,10 +39,10 @@ Once you get confirmation, kick off the experimentation.
 ## The Experiment Loop
 
 LOOP FOREVER:
-1. Review the current state: `results.tsv`, the current `train.py`, and what has/hasn't worked.
-2. Modify `train.py` with an experimental idea.
+1. Review the current state: `results.tsv`, the current `src/train.py`, and what has/hasn't worked.
+2. Modify `src/train.py` with an experimental idea.
 3. `git commit` the change with a descriptive message.
-4. Run `uv run eval.py > run.log 2>&1` (redirect output — do NOT flood your context).
+4. Run `uv run src/eval.py > run.log 2>&1` (redirect output — do NOT flood your context).
 5. Check the exit code: `echo $?` — 0 = keep, 1 = discard.
 6. Read the result: `tail -5 run.log`.
 7. Log interpretation:

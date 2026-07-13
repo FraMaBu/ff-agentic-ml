@@ -23,8 +23,9 @@ try:
 except ImportError:
     pass
 
-DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
-RESULTS_FILE = os.path.join(os.path.dirname(__file__), "results.tsv")
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.join(_REPO_ROOT, "data")
+RESULTS_FILE = os.path.join(_REPO_ROOT, "results.tsv")
 TARGET_COL = "fantasy_points"
 TIME_BUDGET_S = 300  # 5 minutes
 

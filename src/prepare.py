@@ -10,7 +10,7 @@ import nflreadpy as nfl
 SEASONS = [2021, 2022, 2023, 2024, 2025]
 POSITIONS = ["QB", "RB", "WR", "TE"]
 MIN_SNAP_SHARE = 0.10
-DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 
 
 def download_all(seasons=SEASONS):

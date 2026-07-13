@@ -19,7 +19,7 @@ Usage:
     uv run predict.py --season 2025 --week 15  # explicit target (backtests)
     uv run predict.py ... --use-cache          # offline, against data/raw/
 
-Output: predictions/<season>_wk<week>.csv with
+Output: data/predictions/<season>_wk<week>.csv with
     player_id, player_name, team, position, opponent, projected_points
 sorted by projected_points descending.
 """
@@ -35,7 +35,7 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 import prepare
 
-PRED_DIR = os.path.join(os.path.dirname(__file__), "predictions")
+PRED_DIR = os.path.join(prepare.DATA_DIR, "predictions")
 FIRST_SEASON = prepare.SEASONS[0]
 # roster statuses that mean "not going to play" -> excluded from the slate
 INACTIVE_STATUS = ["RES", "CUT", "SUS", "EXE", "NON", "PUP", "TRC", "RET"]

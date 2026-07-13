@@ -37,7 +37,7 @@ uv run predict.py --season 2025 --week 15  # explicit target (e.g. backtests)
 uv run predict.py ... --use-cache          # offline, against data/raw/
 ```
 
-`predict.py` retrains the recipe in `train.py` on **every** completed week (~2 s) and predicts the target week's player slate, so there is no model artifact to version or sync — any `train.py` a research session produces is served automatically via the loop's `train_and_predict` contract. Projections land in `predictions/<season>_wk<week>.csv` (`player_id, player_name, team, position, opponent, projected_points`, sorted descending).
+`predict.py` retrains the recipe in `train.py` on **every** completed week (~2 s) and predicts the target week's player slate, so there is no model artifact to version or sync — any `train.py` a research session produces is served automatically via the loop's `train_and_predict` contract. Projections land in `data/predictions/<season>_wk<week>.csv` (`player_id, player_name, team, position, opponent, projected_points`, sorted descending).
 
 ## Approach
 

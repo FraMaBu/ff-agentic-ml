@@ -5,11 +5,11 @@ catboost_info/
 results.tsv
 run.log
 .DS_Store
+plans/
 
 # Ignore contents but keep directory structure
 data/*
 !data/.gitkeep
-docs/assets/*
-!docs/assets/.gitkeep
-models/*
-!models/.gitkeep
+predictions/*
+!predictions/.gitkeep
+

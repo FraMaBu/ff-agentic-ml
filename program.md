@@ -30,7 +30,7 @@ Once you get confirmation, kick off the experimentation.
 
 ## Rules
 
-1. **You may only modify `train.py`.** Everything else is locked: `program.md` (this file), `eval.py`, `prepare.py`, `data/`. Do not touch them.
+1. **You may only modify `train.py`.** Everything else is locked: `program.md` (this file), `eval.py`, `predict.py`, `prepare.py`, `data/`. Do not touch them.
 2. **Run every experiment with `uv run eval.py`.** It loads the data, calls your `train_and_predict`, computes MAE, and logs the result. You never compute MAE yourself.
 3. **Each experiment has a 5-minute time budget.** If `train_and_predict` exceeds 300 seconds, it is killed and logged as a discard.
 4. **Do not install new packages or add dependencies.** Use only what's declared in `pyproject.toml`.
